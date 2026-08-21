@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}Users — Admin{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-4">
+  <h1 class="h3 mb-0" data-testid="admin-users-title">Users</h1>
+  <span class="text-secondary small" data-testid="admin-users-count">{{ users|length }} users</span>
+</div>
+
+<table class="table align-middle" data-testid="admin-users-table">
+  <thead>
+    <tr>
+      <th>Email</th><th>Name</th><th>Role</th><th>Status</th>
+      <th>Registered</th><th></th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for u in users %}
+      <tr data-user-id="{{ u.id }}" data-testid="admin-user-row">
+        <td data-testid="admin-user-email">{{ u.email }}</td>
+        <td>{{ u.full_name }}</td>
+        <td>
+          {% if u.is_admin %}
+            <span class="badge bg-primary" data-testid="admin-user-role">Admin</span>
+          {% else %}
+            <span class="badge bg-secondary" data-testid="admin-user-role">Customer</span>
+          {% endif %}
+        </td>
+        <td>
+          {% if u.is_blocked %}
+            <span class="badge bg-danger" data-testid="admin-user-blocked">Blocked</span>
+          {% else %}
+            <span class="badge bg-success" data-testid="admin-user-active">Active</span>
+          {% endif %}
+        </td>
+        <td>{{ u.created_at.strftime('%Y-%m-%d') }}</td>
+        <td class="text-end">
+          {% if not u.is_admin and u.id != current_user.id %}
+            <form action="{{ url_for('admin.user_toggle_block', user_id=u.id) }}" method="post"
+                  class="d-inline">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button type="submit"
+                      class="btn btn-sm {% if u.is_blocked %}btn-success{% else %}btn-outline-danger{% endif %}"
+                      data-testid="admin-user-toggle-block-btn">
+                {% if u.is_blocked %}Unblock{% else %}Block{% endif %}
+              </button>
+            </form>
+          {% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

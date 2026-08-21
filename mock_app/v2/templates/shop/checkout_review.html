@@ -1,0 +1,105 @@
+{% extends "base.html" %}
+{% from "_macros.html" import checkout_steps %}
+{% block title %}Checkout — Review{% endblock %}
+
+{% block content %}
+<h1 class="h3 mb-4" data-testid="checkout-step-title">Checkout — Review your order</h1>
+{{ checkout_steps(step_classes) }}
+
+<div class="row g-4">
+  <div class="col-lg-8">
+    <div class="card mb-3" data-testid="review-shipping-block">
+      <div class="card-body">
+        <h2 class="h6 d-flex justify-content-between">
+          Shipping address
+          <a href="{{ url_for('shop.checkout_shipping') }}" class="small"
+             data-testid="review-edit-shipping">Edit</a>
+        </h2>
+        <p class="mb-0" data-testid="review-shipping-address">
+          {{ state.shipping.shipping_full_name }}<br>
+          {{ state.shipping.shipping_address }}<br>
+          {{ state.shipping.shipping_zip }} {{ state.shipping.shipping_city }}<br>
+          {{ state.shipping.shipping_country }}
+        </p>
+      </div>
+    </div>
+
+    <div class="card mb-3" data-testid="review-delivery-block">
+      <div class="card-body">
+        <h2 class="h6 d-flex justify-content-between">
+          Delivery method
+          <a href="{{ url_for('shop.checkout_delivery') }}" class="small"
+             data-testid="review-edit-delivery">Edit</a>
+        </h2>
+        <p class="mb-0" data-testid="review-delivery-method">
+          {{ state.delivery.method|capitalize }}
+          {% if ship_cost > 0 %}— ${{ "%.2f"|format(ship_cost) }}{% else %}— Free{% endif %}
+        </p>
+      </div>
+    </div>
+
+    <div class="card mb-3" data-testid="review-payment-block">
+      <div class="card-body">
+        <h2 class="h6 d-flex justify-content-between">
+          Payment
+          <a href="{{ url_for('shop.checkout_payment') }}" class="small"
+             data-testid="review-edit-payment">Edit</a>
+        </h2>
+        <p class="mb-0" data-testid="review-payment-card">
+          Card ending in {{ state.payment.card_last4 }}, expires {{ state.payment.card_expiry }}
+        </p>
+      </div>
+    </div>
+
+    <div class="card" data-testid="review-items-block">
+      <div class="card-body">
+        <h2 class="h6">Items</h2>
+        <table class="table mb-0">
+          <thead>
+            <tr><th>Product</th><th class="text-end">Unit</th><th class="text-end">Qty</th><th class="text-end">Subtotal</th></tr>
+          </thead>
+          <tbody>
+            {% for item in cart.items %}
+              <tr data-product-id="{{ item.product_id }}" data-testid="review-item-row">
+                <td>{{ item.product.name }}</td>
+                <td class="text-end">${{ "%.2f"|format(item.product.price) }}</td>
+                <td class="text-end">{{ item.quantity }}</td>
+                <td class="text-end">${{ "%.2f"|format(item.line_total) }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div class="col-lg-4">
+    <div class="order-summary mb-3" data-testid="review-totals">
+      <h2 class="h6">Totals</h2>
+      <dl class="row mb-2 small">
+        <dt class="col-7">Subtotal</dt>
+        <dd class="col-5 text-end" data-testid="review-subtotal">${{ "%.2f"|format(subtotal) }}</dd>
+
+        {% if coupon %}
+          <dt class="col-7 text-success">Coupon ({{ coupon.code }})</dt>
+          <dd class="col-5 text-end text-success" data-testid="review-discount">-${{ "%.2f"|format(discount) }}</dd>
+        {% endif %}
+
+        <dt class="col-7">Shipping</dt>
+        <dd class="col-5 text-end" data-testid="review-shipping-cost">
+          {% if ship_cost > 0 %}${{ "%.2f"|format(ship_cost) }}{% else %}Free{% endif %}
+        </dd>
+
+        <dt class="col-7 fw-bold">Total</dt>
+        <dd class="col-5 text-end fw-bold" data-testid="review-total">${{ "%.2f"|format(total) }}</dd>
+      </dl>
+
+      <form method="post" data-testid="checkout-place-order-form">
+        {{ form.hidden_tag() }}
+        <button type="submit" class="btn btn-success w-100"
+                data-testid="place-order-btn">Place order</button>
+      </form>
+    </div>
+  </div>
+</div>
+{% endblock %}

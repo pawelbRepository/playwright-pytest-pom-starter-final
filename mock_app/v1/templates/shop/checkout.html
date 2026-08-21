@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+{% block title %}Checkout{% endblock %}
+
+{% block content %}
+<h1 class="h3 mb-4" id="checkout-title">Checkout</h1>
+
+<form method="post" novalidate id="checkout-form">
+  {{ form.hidden_tag() }}
+  <div class="row g-4">
+    <div class="col-lg-8">
+      <div class="card mb-3">
+        <div class="card-body">
+          <h2 class="h5 mb-3">Shipping address</h2>
+          <div class="row g-3">
+            <div class="col-12">
+              <label for="shipping_full_name" class="form-label">Full name</label>
+              {{ form.shipping_full_name(class="form-control", id="shipping_full_name") }}
+              {% for err in form.shipping_full_name.errors %}<div class="form-text text-danger">{{ err }}</div>{% endfor %}
+            </div>
+            <div class="col-12">
+              <label for="shipping_address" class="form-label">Street address</label>
+              {{ form.shipping_address(class="form-control", id="shipping_address") }}
+              {% for err in form.shipping_address.errors %}<div class="form-text text-danger">{{ err }}</div>{% endfor %}
+            </div>
+            <div class="col-md-6">
+              <label for="shipping_city" class="form-label">City</label>
+              {{ form.shipping_city(class="form-control", id="shipping_city") }}
+              {% for err in form.shipping_city.errors %}<div class="form-text text-danger">{{ err }}</div>{% endfor %}
+            </div>
+            <div class="col-md-3">
+              <label for="shipping_zip" class="form-label">ZIP / Postal</label>
+              {{ form.shipping_zip(class="form-control", id="shipping_zip") }}
+              {% for err in form.shipping_zip.errors %}<div class="form-text text-danger">{{ err }}</div>{% endfor %}
+            </div>
+            <div class="col-md-3">
+              <label for="shipping_country" class="form-label">Country</label>
+              {{ form.shipping_country(class="form-control", id="shipping_country") }}
+              {% for err in form.shipping_country.errors %}<div class="form-text text-danger">{{ err }}</div>{% endfor %}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-body">
+          <h2 class="h5 mb-3">Payment (mock)</h2>
+          <p class="small text-muted">No real payment is processed — any well-formed input succeeds.</p>
+          <div class="row g-3">
+            <div class="col-md-6">
+              <label for="card_number" class="form-label">Card number</label>
+              {{ form.card_number(class="form-control", id="card_number", placeholder="4242 4242 4242 4242") }}
+              {% for err in form.card_number.errors %}<div class="form-text text-danger">{{ err }}</div>{% endfor %}
+            </div>
+            <div class="col-md-3">
+              <label for="card_expiry" class="form-label">Expiry (MM/YY)</label>
+              {{ form.card_expiry(class="form-control", id="card_expiry", placeholder="12/29") }}
+              {% for err in form.card_expiry.errors %}<div class="form-text text-danger">{{ err }}</div>{% endfor %}
+            </div>
+            <div class="col-md-3">
+              <label for="card_cvv" class="form-label">CVV</label>
+              {{ form.card_cvv(class="form-control", id="card_cvv", placeholder="123") }}
+              {% for err in form.card_cvv.errors %}<div class="form-text text-danger">{{ err }}</div>{% endfor %}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="col-lg-4">
+      <div class="order-summary" id="checkout-summary">
+        <h2 class="h5">Order summary</h2>
+        <ul class="list-unstyled mb-3" id="checkout-items">
+          {% for item in cart.items %}
+            <li class="d-flex justify-content-between checkout-line" data-product-id="{{ item.product_id }}">
+              <span>{{ item.product.name }} <small class="text-muted">x{{ item.quantity }}</small></span>
+              <span>${{ "%.2f"|format(item.line_total) }}</span>
+            </li>
+          {% endfor %}
+        </ul>
+        <hr>
+        <div class="d-flex justify-content-between fw-bold mb-3">
+          <span>Total</span>
+          <span id="checkout-total">${{ "%.2f"|format(cart.total) }}</span>
+        </div>
+        <button type="submit" class="btn btn-success w-100" id="place-order-btn">Place order</button>
+        <a href="{{ url_for('shop.cart') }}" class="btn btn-link w-100 mt-2" id="back-to-cart-btn">Back to cart</a>
+      </div>
+    </div>
+  </div>
+</form>
+{% endblock %}

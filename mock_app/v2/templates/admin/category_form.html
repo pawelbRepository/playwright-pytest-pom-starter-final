@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}{% if mode == 'new' %}New category{% else %}Edit category{% endif %} — Admin{% endblock %}
+
+{% block content %}
+<nav aria-label="breadcrumb">
+  <ol class="breadcrumb">
+    <li class="breadcrumb-item"><a href="{{ url_for('admin.categories') }}">Categories</a></li>
+    <li class="breadcrumb-item active">
+      {% if mode == 'new' %}New category{% else %}{{ category.name }}{% endif %}
+    </li>
+  </ol>
+</nav>
+
+<div class="card shadow-sm" data-testid="admin-category-form-card">
+  <div class="card-body">
+    <h1 class="h4 mb-3" data-testid="admin-category-form-title">
+      {% if mode == 'new' %}Create category{% else %}Edit category{% endif %}
+    </h1>
+
+    <form method="post" novalidate data-testid="admin-category-form">
+      {{ form.hidden_tag() }}
+
+      <div class="row g-3">
+        <div class="col-md-4">
+          <label for="slug" class="form-label">Slug</label>
+          {{ form.slug(class="form-control", id="slug",
+                       **{"data-testid": "admin-category-slug-input"}) }}
+          {% for err in form.slug.errors %}<div class="form-text text-danger">{{ err }}</div>{% endfor %}
+        </div>
+        <div class="col-md-8">
+          <label for="name" class="form-label">Name</label>
+          {{ form.name(class="form-control", id="name",
+                       **{"data-testid": "admin-category-name-input"}) }}
+          {% for err in form.name.errors %}<div class="form-text text-danger">{{ err }}</div>{% endfor %}
+        </div>
+      </div>
+
+      <div class="d-flex gap-2 mt-4">
+        <button type="submit" class="btn btn-primary"
+                data-testid="admin-category-save-btn">Save</button>
+        <a href="{{ url_for('admin.categories') }}" class="btn btn-outline-secondary"
+           data-testid="admin-category-cancel-btn">Cancel</a>
+      </div>
+    </form>
+  </div>
+</div>
+{% endblock %}

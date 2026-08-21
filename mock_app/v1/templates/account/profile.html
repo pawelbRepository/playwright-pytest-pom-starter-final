@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}My profile{% endblock %}
+
+{% block content %}
+<h1 class="h3 mb-4" id="profile-title">My profile</h1>
+
+<div class="card shadow-sm" id="profile-card">
+  <div class="card-body">
+    <form method="post" novalidate id="profile-form">
+      {{ form.hidden_tag() }}
+
+      <div class="mb-3">
+        <label class="form-label">Email</label>
+        <input type="email" class="form-control" id="email-readonly" value="{{ current_user.email }}" readonly>
+        <div class="form-text">Email cannot be changed in v1.</div>
+      </div>
+
+      <div class="row g-3">
+        <div class="col-md-6">
+          <label for="first_name" class="form-label">First name</label>
+          {{ form.first_name(class="form-control", id="first_name") }}
+          {% for err in form.first_name.errors %}<div class="form-text text-danger">{{ err }}</div>{% endfor %}
+        </div>
+        <div class="col-md-6">
+          <label for="last_name" class="form-label">Last name</label>
+          {{ form.last_name(class="form-control", id="last_name") }}
+          {% for err in form.last_name.errors %}<div class="form-text text-danger">{{ err }}</div>{% endfor %}
+        </div>
+      </div>
+
+      <div class="mt-4">
+        <button type="submit" class="btn btn-primary" id="profile-save-btn">Save changes</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div class="mt-4">
+  <a href="{{ url_for('account.orders') }}" id="profile-orders-link">View my orders &rarr;</a>
+</div>
+{% endblock %}

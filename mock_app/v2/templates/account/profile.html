@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}My profile{% endblock %}
+
+{% block content %}
+<h1 class="h3 mb-4" data-testid="profile-title">My profile</h1>
+
+<div class="card shadow-sm" data-testid="profile-card">
+  <div class="card-body">
+    <form method="post" novalidate data-testid="profile-form">
+      {{ form.hidden_tag() }}
+
+      <div class="mb-3">
+        <label class="form-label">Email</label>
+        <input type="email" class="form-control" value="{{ current_user.email }}" readonly
+               data-testid="profile-email-readonly">
+        <div class="form-text">Email cannot be changed in v2.</div>
+      </div>
+
+      <div class="row g-3">
+        <div class="col-md-6">
+          <label for="first_name" class="form-label">First name</label>
+          {{ form.first_name(class="form-control", id="first_name",
+                             **{"data-testid": "profile-first-name-input"}) }}
+          {% for err in form.first_name.errors %}<div class="form-text text-danger">{{ err }}</div>{% endfor %}
+        </div>
+        <div class="col-md-6">
+          <label for="last_name" class="form-label">Last name</label>
+          {{ form.last_name(class="form-control", id="last_name",
+                            **{"data-testid": "profile-last-name-input"}) }}
+          {% for err in form.last_name.errors %}<div class="form-text text-danger">{{ err }}</div>{% endfor %}
+        </div>
+      </div>
+
+      <div class="mt-4 d-flex gap-2">
+        <button type="submit" class="btn btn-primary" data-testid="profile-save-btn">Save changes</button>
+        <a href="{{ url_for('account.change_password') }}" class="btn btn-outline-secondary"
+           data-testid="profile-change-password-link">Change password</a>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div class="mt-4 d-flex gap-3">
+  <a href="{{ url_for('account.orders') }}" data-testid="profile-orders-link">My orders &rarr;</a>
+  <a href="{{ url_for('account.wishlist') }}" data-testid="profile-wishlist-link">My wishlist &rarr;</a>
+</div>
+{% endblock %}

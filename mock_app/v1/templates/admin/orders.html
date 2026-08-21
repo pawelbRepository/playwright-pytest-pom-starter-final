@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}Orders — Admin{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-4">
+  <h1 class="h3 mb-0" id="admin-orders-title">Orders</h1>
+  <span class="text-muted small" id="admin-orders-count">{{ orders|length }} orders</span>
+</div>
+
+{% if orders %}
+<table class="table align-middle" id="admin-orders-table">
+  <thead>
+    <tr>
+      <th>Order #</th>
+      <th>Date</th>
+      <th>Customer</th>
+      <th>Items</th>
+      <th class="text-end">Total</th>
+      <th>Status</th>
+      <th></th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for order in orders %}
+      <tr class="admin-order-row" data-order-id="{{ order.id }}">
+        <td><span class="admin-order-number">{{ order.order_number }}</span></td>
+        <td>{{ order.created_at.strftime('%Y-%m-%d') }}</td>
+        <td class="admin-order-customer">{{ order.user.email }}</td>
+        <td>{{ order.item_count }}</td>
+        <td class="text-end admin-order-total">${{ "%.2f"|format(order.total) }}</td>
+        <td><span class="badge bg-secondary admin-order-status">{{ order.status }}</span></td>
+        <td>
+          <a href="{{ url_for('admin.order_detail', order_id=order.id) }}"
+             class="btn btn-sm btn-outline-secondary admin-order-view-btn">View</a>
+        </td>
+      </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+  <div class="empty-state" id="admin-orders-empty">
+    <p>No orders yet.</p>
+  </div>
+{% endif %}
+{% endblock %}

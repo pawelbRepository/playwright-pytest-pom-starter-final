@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% from "_macros.html" import checkout_steps %}
+{% block title %}Checkout — Payment{% endblock %}
+
+{% block content %}
+<h1 class="h3 mb-4" data-testid="checkout-step-title">Checkout — Payment</h1>
+{{ checkout_steps(step_classes) }}
+
+<div class="row g-4">
+  <div class="col-lg-8">
+    <form method="post" novalidate data-testid="checkout-payment-form">
+      {{ form.hidden_tag() }}
+      <div class="card">
+        <div class="card-body">
+          <h2 class="h5 mb-3">Payment (mock)</h2>
+          <p class="small text-secondary">No real payment is processed — any well-formed input succeeds.</p>
+          <div class="row g-3">
+            <div class="col-md-6">
+              <label for="card_number" class="form-label">Card number</label>
+              {{ form.card_number(class="form-control", id="card_number",
+                                  placeholder="4242 4242 4242 4242",
+                                  **{"data-testid": "payment-card-number-input"}) }}
+              {% for err in form.card_number.errors %}<div class="form-text text-danger">{{ err }}</div>{% endfor %}
+            </div>
+            <div class="col-md-3">
+              <label for="card_expiry" class="form-label">Expiry (MM/YY)</label>
+              {{ form.card_expiry(class="form-control", id="card_expiry", placeholder="12/29",
+                                  **{"data-testid": "payment-card-expiry-input"}) }}
+              {% for err in form.card_expiry.errors %}<div class="form-text text-danger">{{ err }}</div>{% endfor %}
+            </div>
+            <div class="col-md-3">
+              <label for="card_cvv" class="form-label">CVV</label>
+              {{ form.card_cvv(class="form-control", id="card_cvv", placeholder="123",
+                               **{"data-testid": "payment-card-cvv-input"}) }}
+              {% for err in form.card_cvv.errors %}<div class="form-text text-danger">{{ err }}</div>{% endfor %}
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="d-flex gap-2 mt-3">
+        <a href="{{ url_for('shop.checkout_delivery') }}" class="btn btn-outline-secondary"
+           data-testid="checkout-back-btn">Back</a>
+        <button type="submit" class="btn btn-primary ms-auto"
+                data-testid="checkout-payment-submit-btn">Continue to review</button>
+      </div>
+    </form>
+  </div>
+  <div class="col-lg-4">
+    {% include "shop/_checkout_summary.html" %}
+  </div>
+</div>
+{% endblock %}

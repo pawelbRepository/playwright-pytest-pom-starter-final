@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}Products — Admin{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-4">
+  <h1 class="h3 mb-0" id="admin-products-title">Products</h1>
+  <a href="{{ url_for('admin.product_new') }}" class="btn btn-primary" id="admin-new-product-btn">
+    + New product
+  </a>
+</div>
+
+{% if products %}
+<table class="table align-middle" id="admin-products-table">
+  <thead>
+    <tr>
+      <th>SKU</th>
+      <th>Name</th>
+      <th class="text-end">Price</th>
+      <th class="text-end">Stock</th>
+      <th>Status</th>
+      <th></th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for p in products %}
+      <tr class="admin-product-row" data-product-id="{{ p.id }}" data-sku="{{ p.sku }}">
+        <td><span class="admin-product-sku">{{ p.sku }}</span></td>
+        <td class="admin-product-name">{{ p.name }}</td>
+        <td class="text-end admin-product-price">${{ "%.2f"|format(p.price) }}</td>
+        <td class="text-end admin-product-stock">{{ p.stock }}</td>
+        <td>
+          {% if p.is_active %}
+            <span class="badge bg-success admin-product-status">Active</span>
+          {% else %}
+            <span class="badge bg-secondary admin-product-status">Hidden</span>
+          {% endif %}
+        </td>
+        <td class="text-end">
+          <a href="{{ url_for('admin.product_edit', product_id=p.id) }}"
+             class="btn btn-sm btn-outline-secondary admin-product-edit-btn">Edit</a>
+          <form action="{{ url_for('admin.product_delete', product_id=p.id) }}" method="post"
+                class="d-inline" onsubmit="return confirm('Delete this product?');">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button type="submit" class="btn btn-sm btn-outline-danger admin-product-delete-btn">Delete</button>
+          </form>
+        </td>
+      </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+  <div class="empty-state" id="admin-products-empty">
+    <p>No products yet.</p>
+    <a href="{{ url_for('admin.product_new') }}" class="btn btn-primary">Add the first product</a>
+  </div>
+{% endif %}
+{% endblock %}

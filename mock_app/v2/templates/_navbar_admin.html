@@ -1,0 +1,58 @@
+<nav class="navbar navbar-expand-lg navbar-dark bg-primary" id="admin-navbar"
+     data-testid="admin-navbar">
+  <div class="container">
+    <a class="navbar-brand" href="{{ url_for('admin.dashboard') }}" id="brand-link"
+       data-testid="admin-brand-link">
+      {{ app_name }} Admin
+      <span class="badge bg-light text-dark ms-1" data-testid="admin-version-badge">{{ app_version_label }}</span>
+    </a>
+    <button class="navbar-toggler" type="button" data-bs-toggle="collapse"
+            data-bs-target="#admin-nav-collapse">
+      <span class="navbar-toggler-icon"></span>
+    </button>
+    <div class="collapse navbar-collapse" id="admin-nav-collapse">
+      <ul class="navbar-nav me-auto">
+        <li class="nav-item">
+          <a class="nav-link" href="{{ url_for('admin.dashboard') }}"
+             data-testid="admin-nav-dashboard">Dashboard</a>
+        </li>
+        <li class="nav-item">
+          <a class="nav-link" href="{{ url_for('admin.products') }}"
+             data-testid="admin-nav-products">Products</a>
+        </li>
+        <li class="nav-item">
+          <a class="nav-link" href="{{ url_for('admin.categories') }}"
+             data-testid="admin-nav-categories">Categories</a>
+        </li>
+        <li class="nav-item">
+          <a class="nav-link" href="{{ url_for('admin.orders') }}"
+             data-testid="admin-nav-orders">Orders</a>
+        </li>
+        <li class="nav-item">
+          <a class="nav-link" href="{{ url_for('admin.users') }}"
+             data-testid="admin-nav-users">Users</a>
+        </li>
+      </ul>
+      <ul class="navbar-nav align-items-center">
+        <li class="nav-item">
+          <button type="button" class="btn btn-sm btn-outline-light me-2"
+                  data-testid="theme-toggle-btn">Dark mode</button>
+        </li>
+        <li class="nav-item dropdown">
+          <a class="nav-link dropdown-toggle" href="#" role="button"
+             data-bs-toggle="dropdown" data-testid="admin-user-menu-toggle">
+            {{ current_user.full_name }}
+          </a>
+          <ul class="dropdown-menu dropdown-menu-end" data-testid="admin-user-menu">
+            <li>
+              <form action="{{ url_for('auth.logout') }}" method="post" class="m-0">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button type="submit" class="dropdown-item" data-testid="logout-btn">Sign out</button>
+              </form>
+            </li>
+          </ul>
+        </li>
+      </ul>
+    </div>
+  </div>
+</nav>

@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% block title %}Your cart{% endblock %}
+
+{% block content %}
+<h1 class="h3 mb-4" id="cart-title">Your cart</h1>
+
+{% if cart.items %}
+<div class="row g-4">
+  <div class="col-lg-8">
+    <table class="table align-middle" id="cart-table">
+      <thead>
+        <tr>
+          <th scope="col">Product</th>
+          <th scope="col" class="text-end">Price</th>
+          <th scope="col" style="width: 160px;">Quantity</th>
+          <th scope="col" class="text-end">Subtotal</th>
+          <th scope="col"></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in cart.items %}
+          <tr class="cart-row" data-item-id="{{ item.id }}" data-product-id="{{ item.product_id }}">
+            <td>
+              <a href="{{ url_for('shop.product_detail', product_id=item.product_id) }}"
+                 class="text-decoration-none text-dark cart-item-name">{{ item.product.name }}</a>
+              <div class="text-muted small">{{ item.product.sku }}</div>
+            </td>
+            <td class="text-end cart-item-price">${{ "%.2f"|format(item.product.price) }}</td>
+            <td>
+              <form action="{{ url_for('shop.cart_update', item_id=item.id) }}"
+                    method="post" class="d-flex gap-2 cart-update-form">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <input type="number" name="quantity" value="{{ item.quantity }}" min="0"
+                       class="form-control form-control-sm cart-quantity-input">
+                <button type="submit" class="btn btn-outline-secondary btn-sm cart-update-btn">Update</button>
+              </form>
+            </td>
+            <td class="text-end cart-item-subtotal">${{ "%.2f"|format(item.line_total) }}</td>
+            <td>
+              <form action="{{ url_for('shop.cart_remove', item_id=item.id) }}" method="post">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button type="submit" class="btn btn-link btn-sm text-danger cart-remove-btn"
+                        aria-label="Remove">&times;</button>
+              </form>
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="col-lg-4">
+    <div class="order-summary" id="cart-summary">
+      <h2 class="h5">Summary</h2>
+      <dl class="row mb-2">
+        <dt class="col-7">Items</dt>
+        <dd class="col-5 text-end" id="summary-items">{{ cart.item_count }}</dd>
+        <dt class="col-7">Total</dt>
+        <dd class="col-5 text-end fw-bold" id="summary-total">${{ "%.2f"|format(cart.total) }}</dd>
+      </dl>
+      <a href="{{ url_for('shop.checkout') }}" class="btn btn-primary w-100" id="checkout-btn">
+        Proceed to checkout
+      </a>
+      <a href="{{ url_for('shop.catalog') }}" class="btn btn-outline-secondary w-100 mt-2" id="continue-shopping-btn">
+        Continue shopping
+      </a>
+    </div>
+  </div>
+</div>
+{% else %}
+  <div class="empty-state" id="cart-empty">
+    <p>Your cart is empty.</p>
+    <a href="{{ url_for('shop.catalog') }}" class="btn btn-primary" id="cart-empty-shop-btn">Go shopping</a>
+  </div>
+{% endif %}
+{% endblock %}

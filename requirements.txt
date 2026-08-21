@@ -1,0 +1,17 @@
+playwright>=1.62,<2.0
+pytest>=9.0,<10.0
+pytest-playwright>=0.6,<1.0
+pydantic>=2.12,<3.0
+pydantic-settings>=2.13,<3.0
+# Direct dependency since conftest loads the repo-root ``.env`` into
+# os.environ itself.  It already ships as a pydantic-settings requirement,
+# but we import it by name, so we declare it rather than lean on that.
+python-dotenv>=1.0,<2.0
+allure-pytest>=2.15,<3.0
+# pytest-html intentionally pinned to 3.2.0 — newer 4.x has a different
+# API/template that we don't want to migrate to. Do not auto-bump.
+pytest-html==3.2.0
+# >=16.2 is a CORRECTNESS floor: up to 16.1 a rerun triggered by a FIXTURE-level
+# failure died with a bare AssertionError under pytest 9 (leftover _finalizers).
+pytest-rerunfailures>=16.2,<17.0
+pytest-xdist>=3.6,<4.0

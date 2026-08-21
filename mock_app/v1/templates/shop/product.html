@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}{{ product.name }}{% endblock %}
+
+{% block content %}
+<nav aria-label="breadcrumb">
+  <ol class="breadcrumb">
+    <li class="breadcrumb-item"><a href="{{ url_for('shop.catalog') }}">Shop</a></li>
+    <li class="breadcrumb-item active" aria-current="page">{{ product.name }}</li>
+  </ol>
+</nav>
+
+<div class="row g-4" id="product-detail" data-product-id="{{ product.id }}">
+  <div class="col-md-6">
+    <img src="{{ url_for('static', filename='images/' ~ product.image_filename) }}"
+         class="product-detail-image w-100" id="product-image" alt="{{ product.name }}">
+  </div>
+  <div class="col-md-6">
+    <h1 class="h2 mb-1" id="product-name">{{ product.name }}</h1>
+    <div class="text-muted small mb-3" id="product-sku">SKU: {{ product.sku }}</div>
+    <p class="display-6 mb-3" id="product-price">${{ "%.2f"|format(product.price) }}</p>
+
+    {% if product.stock > 0 %}
+      <p class="text-success mb-3" id="product-stock">
+        <strong>{{ product.stock }}</strong> in stock
+      </p>
+    {% else %}
+      <p class="text-danger mb-3" id="product-stock">Out of stock</p>
+    {% endif %}
+
+    <p class="mb-4" id="product-description">{{ product.description }}</p>
+
+    {% if current_user.is_authenticated and not current_user.is_admin %}
+      <form action="{{ url_for('shop.cart_add', product_id=product.id) }}" method="post"
+            class="d-flex gap-2 align-items-end" id="add-to-cart-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div>
+          <label for="quantity" class="form-label small mb-1">Quantity</label>
+          <input type="number" id="quantity" name="quantity" value="1" min="1" max="{{ product.stock }}"
+                 class="form-control" style="width: 100px;" {% if product.stock == 0 %}disabled{% endif %}>
+        </div>
+        <button type="submit" class="btn btn-primary add-to-cart-btn"
+                {% if product.stock == 0 %}disabled{% endif %}>
+          Add to cart
+        </button>
+      </form>
+    {% else %}
+      <p>
+        <a href="{{ url_for('auth.login', next=request.path) }}" class="btn btn-primary" id="login-to-buy-btn">
+          Sign in to buy
+        </a>
+      </p>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

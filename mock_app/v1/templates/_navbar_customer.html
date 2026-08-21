@@ -1,0 +1,55 @@
+<nav class="navbar navbar-expand-lg navbar-dark bg-dark" id="main-navbar">
+  <div class="container">
+    <a class="navbar-brand" href="{{ url_for('shop.catalog') }}" id="brand-link">
+      {{ app_name }}
+      <span class="badge bg-secondary ms-1">{{ app_version_label }}</span>
+    </a>
+    <button class="navbar-toggler" type="button" data-bs-toggle="collapse"
+            data-bs-target="#nav-collapse">
+      <span class="navbar-toggler-icon"></span>
+    </button>
+    <div class="collapse navbar-collapse" id="nav-collapse">
+      <ul class="navbar-nav me-auto">
+        <li class="nav-item">
+          <a class="nav-link" href="{{ url_for('shop.catalog') }}" id="nav-catalog">Shop</a>
+        </li>
+      </ul>
+      <ul class="navbar-nav">
+        <li class="nav-item">
+          <a class="nav-link position-relative" href="{{ url_for('shop.cart') }}" id="nav-cart">
+            Cart
+            {% if current_user.is_authenticated and current_user.cart and current_user.cart.item_count %}
+              <span class="badge rounded-pill bg-primary" id="cart-badge">{{ current_user.cart.item_count }}</span>
+            {% endif %}
+          </a>
+        </li>
+        {% if current_user.is_authenticated %}
+          <li class="nav-item dropdown">
+            <a class="nav-link dropdown-toggle" href="#" id="user-menu-toggle"
+               role="button" data-bs-toggle="dropdown">
+              {{ current_user.full_name }}
+            </a>
+            <ul class="dropdown-menu dropdown-menu-end" id="user-menu">
+              <li><a class="dropdown-item" href="{{ url_for('account.profile') }}" id="menu-profile">Profile</a></li>
+              <li><a class="dropdown-item" href="{{ url_for('account.orders') }}" id="menu-orders">My orders</a></li>
+              <li><hr class="dropdown-divider"></li>
+              <li>
+                <form action="{{ url_for('auth.logout') }}" method="post" class="dropdown-item p-0">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                  <button type="submit" class="dropdown-item" id="logout-button">Sign out</button>
+                </form>
+              </li>
+            </ul>
+          </li>
+        {% else %}
+          <li class="nav-item">
+            <a class="nav-link" href="{{ url_for('auth.login') }}" id="nav-login">Sign in</a>
+          </li>
+          <li class="nav-item">
+            <a class="nav-link" href="{{ url_for('auth.register') }}" id="nav-register">Register</a>
+          </li>
+        {% endif %}
+      </ul>
+    </div>
+  </div>
+</nav>

@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}Sign in{% endblock %}
+
+{% block content %}
+<div class="card auth-card shadow-sm" id="login-card">
+  <div class="card-body">
+    <h1 class="h3 mb-3" id="login-title">Sign in</h1>
+    <p class="text-muted small">Sign in to your customer account to shop and view orders.</p>
+
+    <form method="post" novalidate id="login-form">
+      {{ form.hidden_tag() }}
+      <div class="mb-3">
+        <label for="email" class="form-label">Email</label>
+        {{ form.email(class="form-control", id="email", autocomplete="username", autofocus=True) }}
+        {% for err in form.email.errors %}
+          <div class="form-text text-danger">{{ err }}</div>
+        {% endfor %}
+      </div>
+      <div class="mb-3">
+        <label for="password" class="form-label">Password</label>
+        {{ form.password(class="form-control", id="password", autocomplete="current-password") }}
+        {% for err in form.password.errors %}
+          <div class="form-text text-danger">{{ err }}</div>
+        {% endfor %}
+      </div>
+      <div class="mb-3 form-check">
+        {{ form.remember(class="form-check-input", id="remember") }}
+        <label class="form-check-label" for="remember">Remember me</label>
+      </div>
+      <button type="submit" class="btn btn-primary w-100" id="login-submit" name="submit">Sign in</button>
+    </form>
+
+    <hr class="my-4">
+    <p class="small text-center mb-0">
+      Don't have an account?
+      <a href="{{ url_for('auth.register') }}" id="register-link">Create one</a>.
+    </p>
+    <p class="small text-center mt-2 mb-0 text-muted">
+      Admin? <a href="{{ url_for('auth.admin_login') }}" id="admin-login-link">Admin sign-in</a>
+    </p>
+  </div>
+</div>
+{% endblock %}

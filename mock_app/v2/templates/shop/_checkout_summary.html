@@ -1,0 +1,27 @@
+{# Right-rail summary used by all checkout wizard steps. Receives `cart`. #}
+<div class="order-summary" data-testid="checkout-side-summary">
+  <h2 class="h6">Order</h2>
+  <ul class="list-unstyled mb-2 small" data-testid="checkout-side-items">
+    {% for item in cart.items %}
+      <li class="d-flex justify-content-between" data-product-id="{{ item.product_id }}">
+        <span>{{ item.product.name }} <span class="text-secondary">x{{ item.quantity }}</span></span>
+        <span>${{ "%.2f"|format(item.line_total) }}</span>
+      </li>
+    {% endfor %}
+  </ul>
+  <hr class="my-2">
+  <div class="d-flex justify-content-between small">
+    <span>Subtotal</span>
+    <span data-testid="checkout-side-subtotal">${{ "%.2f"|format(cart.subtotal) }}</span>
+  </div>
+  {% if cart.active_coupon %}
+    <div class="d-flex justify-content-between small text-success">
+      <span>Coupon ({{ cart.active_coupon.code }})</span>
+      <span data-testid="checkout-side-discount">-${{ "%.2f"|format(cart.discount_for(cart.active_coupon)) }}</span>
+    </div>
+  {% endif %}
+  <div class="d-flex justify-content-between fw-bold mt-1">
+    <span>Estimated total</span>
+    <span data-testid="checkout-side-total">${{ "%.2f"|format(cart.total) }}</span>
+  </div>
+</div>

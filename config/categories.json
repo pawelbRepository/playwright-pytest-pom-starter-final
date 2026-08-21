@@ -1,0 +1,17 @@
+[
+  {
+    "name": "Element not found",
+    "matchedStatuses": ["broken"],
+    "messageRegex": ".*TimeoutError.*"
+  },
+  {
+    "name": "Assertion failure",
+    "matchedStatuses": ["failed"],
+    "messageRegex": ".*AssertionError.*"
+  },
+  {
+    "name": "Setup / teardown error",
+    "matchedStatuses": ["broken"],
+    "messageRegex": ".*fixture.*|.*setup.*"
+  }
+]

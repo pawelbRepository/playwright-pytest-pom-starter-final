@@ -1,0 +1,54 @@
+[build-system]
+# >=77 for PEP 639 (`license` as an SPDX string + `license-files`).  The older
+# `license = { text = "MIT" }` table is deprecated in setuptools 78+ and warns
+# on every build, so the floor is raised rather than kept at the deprecated form.
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "framework-ui-pom-pw"
+version = "1.0.0"
+description = "Playwright UI POM framework template with version-aware page resolution."
+readme = "README.md"
+requires-python = ">=3.13"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Paweł Baran" }]
+
+dependencies = [
+    "playwright>=1.62,<2.0",
+    "pytest>=9.0,<10.0",
+    "pytest-playwright>=0.6,<1.0",
+    "pydantic>=2.12,<3.0",
+    "pydantic-settings>=2.13,<3.0",
+    # Direct dependency: conftest loads the repo-root ``.env`` into os.environ
+    # itself.  Ships transitively with pydantic-settings, but we import it by
+    # name, so it is declared here rather than assumed.
+    "python-dotenv>=1.0,<2.0",
+    "allure-pytest>=2.15,<3.0",
+    "pytest-html==3.2.0",
+    # >=16.2 is a CORRECTNESS floor, not housekeeping.  Up to 16.1 the plugin
+    # cleared a failed fixture's ``cached_result`` but left its ``_finalizers``
+    # behind, and pytest 9 opens FixtureDef.execute() with
+    # ``assert not self._finalizers`` — so a rerun triggered by a FIXTURE-level
+    # failure died with a bare AssertionError instead of showing the real cause.
+    # tests/unit/test_rerun_fixture_recovery_units.py asserts the BEHAVIOUR (a
+    # fixture-level failure recovers on retry), deliberately not the version —
+    # so it passes on 16.1 too. This floor is what actually enforces the fix;
+    # the test is the regression net, not the pin.
+    "pytest-rerunfailures>=16.2,<17.0",
+    "pytest-xdist>=3.6,<4.0",
+]
+
+[tool.setuptools.packages.find]
+include = [
+    "core*",
+    "pages*",
+    "workflows*",
+    "infrastructure*",
+    "utils*",
+    "config*",
+    "tests*",
+    "test_data*",
+]
+exclude = ["mock_app*", "reports*"]

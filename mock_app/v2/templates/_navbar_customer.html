@@ -1,0 +1,92 @@
+<nav class="navbar navbar-expand-lg bg-body-tertiary border-bottom" id="main-navbar"
+     data-testid="main-navbar">
+  <div class="container">
+    <a class="navbar-brand" href="{{ url_for('shop.catalog') }}" id="brand-link"
+       data-testid="brand-link">
+      {{ app_name }}
+      <span class="badge bg-secondary ms-1" data-testid="version-badge">{{ app_version_label }}</span>
+    </a>
+    <button class="navbar-toggler" type="button" data-bs-toggle="collapse"
+            data-bs-target="#nav-collapse" data-testid="navbar-toggler">
+      <span class="navbar-toggler-icon"></span>
+    </button>
+    <div class="collapse navbar-collapse" id="nav-collapse">
+      <ul class="navbar-nav me-auto">
+        <li class="nav-item">
+          <a class="nav-link" href="{{ url_for('shop.catalog') }}" id="nav-catalog"
+             data-testid="nav-catalog">Shop</a>
+        </li>
+      </ul>
+
+      <form class="d-flex me-3" role="search" method="get" action="{{ url_for('shop.catalog') }}"
+            data-testid="search-form">
+        <input class="form-control form-control-sm" type="search" placeholder="Search products"
+               name="q" value="{{ request.args.get('q', '') }}"
+               data-testid="search-input">
+        <button class="btn btn-sm btn-outline-primary ms-1" type="submit"
+                data-testid="search-submit-btn">Search</button>
+      </form>
+
+      <ul class="navbar-nav align-items-center">
+        <li class="nav-item">
+          <button type="button" class="btn btn-sm btn-outline-secondary me-2"
+                  data-testid="theme-toggle-btn">Dark mode</button>
+        </li>
+        {% if current_user.is_authenticated and not current_user.is_admin %}
+          <li class="nav-item">
+            <a class="nav-link" href="{{ url_for('account.wishlist') }}" id="nav-wishlist"
+               data-testid="nav-wishlist">
+              Wishlist
+              {% if current_user.wishlist %}
+                <span class="badge rounded-pill bg-danger" data-testid="wishlist-badge">{{ current_user.wishlist|length }}</span>
+              {% endif %}
+            </a>
+          </li>
+        {% endif %}
+        <li class="nav-item">
+          <a class="nav-link position-relative" href="{{ url_for('shop.cart') }}" id="nav-cart"
+             data-testid="nav-cart">
+            Cart
+            {% if current_user.is_authenticated and current_user.cart and current_user.cart.item_count %}
+              <span class="badge rounded-pill bg-primary" id="cart-badge"
+                    data-testid="cart-badge">{{ current_user.cart.item_count }}</span>
+            {% endif %}
+          </a>
+        </li>
+        {% if current_user.is_authenticated %}
+          <li class="nav-item dropdown">
+            <a class="nav-link dropdown-toggle" href="#" id="user-menu-toggle"
+               role="button" data-bs-toggle="dropdown" data-testid="user-menu-toggle">
+              {{ current_user.full_name }}
+            </a>
+            <ul class="dropdown-menu dropdown-menu-end" id="user-menu" data-testid="user-menu">
+              <li><a class="dropdown-item" href="{{ url_for('account.profile') }}"
+                     id="menu-profile" data-testid="menu-profile">Profile</a></li>
+              <li><a class="dropdown-item" href="{{ url_for('account.orders') }}"
+                     id="menu-orders" data-testid="menu-orders">My orders</a></li>
+              <li><a class="dropdown-item" href="{{ url_for('account.change_password') }}"
+                     id="menu-change-password" data-testid="menu-change-password">Change password</a></li>
+              <li><hr class="dropdown-divider"></li>
+              <li>
+                <form action="{{ url_for('auth.logout') }}" method="post" class="m-0">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                  <button type="submit" class="dropdown-item" id="logout-button"
+                          data-testid="logout-btn">Sign out</button>
+                </form>
+              </li>
+            </ul>
+          </li>
+        {% else %}
+          <li class="nav-item">
+            <a class="nav-link" href="{{ url_for('auth.login') }}" id="nav-login"
+               data-testid="nav-login">Sign in</a>
+          </li>
+          <li class="nav-item">
+            <a class="nav-link" href="{{ url_for('auth.register') }}" id="nav-register"
+               data-testid="nav-register">Register</a>
+          </li>
+        {% endif %}
+      </ul>
+    </div>
+  </div>
+</nav>

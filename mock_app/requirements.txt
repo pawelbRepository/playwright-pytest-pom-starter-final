@@ -1,0 +1,13 @@
+Flask>=3.0
+Flask-SQLAlchemy>=3.1
+Flask-Login>=0.6
+Flask-WTF>=1.2
+WTForms>=3.1
+email_validator>=2.1
+bcrypt>=4.1
+# Not used by the app itself — only by the standalone smoke checkers
+# (smoke_v1.py / smoke_v2.py), which hit the running SUT over HTTP.
+# It also arrives transitively via pytest-playwright -> pytest-base-url in the
+# framework venv, so the omission stayed invisible there; a host that installs
+# ONLY this file (a SUT-only box) needs it declared here.
+requests>=2.31

@@ -1,0 +1,156 @@
+{% extends "base.html" %}
+{% from "_macros.html" import stars %}
+{% block title %}{{ product.name }}{% endblock %}
+
+{% block content %}
+<nav aria-label="breadcrumb">
+  <ol class="breadcrumb">
+    <li class="breadcrumb-item"><a href="{{ url_for('shop.catalog') }}">Shop</a></li>
+    {% if product.category %}
+      <li class="breadcrumb-item">
+        <a href="{{ url_for('shop.catalog', category=product.category.slug) }}">{{ product.category.name }}</a>
+      </li>
+    {% endif %}
+    <li class="breadcrumb-item active">{{ product.name }}</li>
+  </ol>
+</nav>
+
+<div class="row g-4" data-product-id="{{ product.id }}" data-testid="product-detail">
+  <div class="col-md-6">
+    <img src="{{ url_for('static', filename='images/' ~ product.image_filename) }}"
+         class="product-detail-image w-100" alt="{{ product.name }}"
+         data-testid="product-image">
+  </div>
+  <div class="col-md-6">
+    <h1 class="h2 mb-1" data-testid="product-name">{{ product.name }}</h1>
+    <div class="text-secondary small mb-2" data-testid="product-sku">SKU: {{ product.sku }}</div>
+
+    {% if product.review_count %}
+      <div class="mb-2" data-testid="product-rating-row">
+        {{ stars(product.avg_rating, product.review_count) }}
+      </div>
+    {% else %}
+      <div class="text-secondary small mb-2" data-testid="product-no-reviews">No reviews yet.</div>
+    {% endif %}
+
+    <p class="display-6 mb-3" data-testid="product-price">${{ "%.2f"|format(product.price) }}</p>
+
+    {% if product.stock > 0 %}
+      <p class="text-success mb-3" data-testid="product-stock"><strong>{{ product.stock }}</strong> in stock</p>
+    {% else %}
+      <p class="text-danger mb-3" data-testid="product-stock">Out of stock</p>
+    {% endif %}
+
+    <p class="mb-4" data-testid="product-description">{{ product.description }}</p>
+
+    {% if current_user.is_authenticated and not current_user.is_admin %}
+      <form action="{{ url_for('shop.cart_add', product_id=product.id) }}" method="post"
+            class="d-flex gap-2 align-items-end mb-2" data-testid="add-to-cart-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div>
+          <label for="quantity" class="form-label small mb-1">Quantity</label>
+          <input type="number" id="quantity" name="quantity" value="1" min="1" max="{{ product.stock }}"
+                 class="form-control" style="width: 100px;"
+                 data-testid="quantity-input"
+                 {% if product.stock == 0 %}disabled{% endif %}>
+        </div>
+        <button type="submit" class="btn btn-primary"
+                data-testid="add-to-cart-btn"
+                {% if product.stock == 0 %}disabled{% endif %}>
+          Add to cart
+        </button>
+      </form>
+
+      {% if in_wishlist %}
+        <form action="{{ url_for('account.wishlist_remove', product_id=product.id) }}" method="post" class="d-inline">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button type="submit" class="btn btn-outline-danger btn-sm" data-testid="wishlist-remove-btn">
+            ♥ Remove from wishlist
+          </button>
+        </form>
+      {% else %}
+        <form action="{{ url_for('account.wishlist_add', product_id=product.id) }}" method="post" class="d-inline">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button type="submit" class="btn btn-outline-secondary btn-sm" data-testid="wishlist-add-btn">
+            ♡ Add to wishlist
+          </button>
+        </form>
+      {% endif %}
+    {% else %}
+      <p>
+        <a href="{{ url_for('auth.login', next=request.path) }}" class="btn btn-primary"
+           data-testid="login-to-buy-btn">Sign in to buy</a>
+      </p>
+    {% endif %}
+  </div>
+</div>
+
+<hr class="my-5">
+
+<section data-testid="reviews-section">
+  <h2 class="h4 mb-3" data-testid="reviews-title">
+    Reviews
+    {% if reviews %}<small class="text-secondary">({{ reviews|length }})</small>{% endif %}
+  </h2>
+
+  {% if reviews %}
+    <div data-testid="reviews-list">
+      {% for r in reviews %}
+        <div class="review-card" data-testid="review-card" data-review-id="{{ r.id }}">
+          <div class="d-flex justify-content-between">
+            <strong data-testid="review-title">{{ r.title }}</strong>
+            {{ stars(r.rating) }}
+          </div>
+          <div class="text-secondary small mb-1" data-testid="review-meta">
+            by {{ r.user.full_name }} · {{ r.created_at.strftime('%Y-%m-%d') }}
+          </div>
+          <p class="mb-0" data-testid="review-body">{{ r.body }}</p>
+        </div>
+      {% endfor %}
+    </div>
+  {% else %}
+    <p class="text-secondary" data-testid="reviews-empty">Be the first to review this product.</p>
+  {% endif %}
+
+  {% if current_user.is_authenticated and not current_user.is_admin %}
+    <div class="card mt-4" data-testid="review-form-card">
+      <div class="card-body">
+        <h3 class="h5 mb-3">Write a review</h3>
+        {% if has_reviewed %}
+          <p class="text-secondary mb-0" data-testid="review-already-submitted">
+            You have already reviewed this product.
+          </p>
+        {% else %}
+          <form method="post" novalidate data-testid="review-form">
+            {{ review_form.hidden_tag() }}
+            <div class="mb-3">
+              <label class="form-label d-block">Rating</label>
+              <div class="d-flex gap-3" data-testid="review-rating-radios">
+                {% for sub in review_form.rating %}
+                  <div class="form-check form-check-inline">
+                    {{ sub(class="form-check-input", **{"data-testid": "review-rating-" ~ sub.data}) }}
+                    <label class="form-check-label" for="{{ sub.id }}">{{ sub.label.text }}</label>
+                  </div>
+                {% endfor %}
+              </div>
+            </div>
+            <div class="mb-3">
+              <label for="title" class="form-label">Title</label>
+              {{ review_form.title(class="form-control", id="title",
+                                   **{"data-testid": "review-title-input"}) }}
+              {% for err in review_form.title.errors %}<div class="form-text text-danger">{{ err }}</div>{% endfor %}
+            </div>
+            <div class="mb-3">
+              <label for="body" class="form-label">Review</label>
+              {{ review_form.body(class="form-control", id="body", rows=4,
+                                  **{"data-testid": "review-body-input"}) }}
+              {% for err in review_form.body.errors %}<div class="form-text text-danger">{{ err }}</div>{% endfor %}
+            </div>
+            <button type="submit" class="btn btn-primary" data-testid="review-submit-btn">Submit review</button>
+          </form>
+        {% endif %}
+      </div>
+    </div>
+  {% endif %}
+</section>
+{% endblock %}

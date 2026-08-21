@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% from "_macros.html" import checkout_steps %}
+{% block title %}Checkout — Shipping{% endblock %}
+
+{% block content %}
+<h1 class="h3 mb-4" data-testid="checkout-step-title">Checkout — Shipping</h1>
+{{ checkout_steps(step_classes) }}
+
+<div class="row g-4">
+  <div class="col-lg-8">
+    <form method="post" novalidate data-testid="checkout-shipping-form">
+      {{ form.hidden_tag() }}
+      <div class="card">
+        <div class="card-body">
+          <h2 class="h5 mb-3">Shipping address</h2>
+          <div class="row g-3">
+            <div class="col-12">
+              <label for="shipping_full_name" class="form-label">Full name</label>
+              {{ form.shipping_full_name(class="form-control", id="shipping_full_name",
+                                         **{"data-testid": "shipping-full-name-input"}) }}
+              {% for err in form.shipping_full_name.errors %}<div class="form-text text-danger">{{ err }}</div>{% endfor %}
+            </div>
+            <div class="col-12">
+              <label for="shipping_address" class="form-label">Street address</label>
+              {{ form.shipping_address(class="form-control", id="shipping_address",
+                                       **{"data-testid": "shipping-address-input"}) }}
+              {% for err in form.shipping_address.errors %}<div class="form-text text-danger">{{ err }}</div>{% endfor %}
+            </div>
+            <div class="col-md-6">
+              <label for="shipping_city" class="form-label">City</label>
+              {{ form.shipping_city(class="form-control", id="shipping_city",
+                                    **{"data-testid": "shipping-city-input"}) }}
+              {% for err in form.shipping_city.errors %}<div class="form-text text-danger">{{ err }}</div>{% endfor %}
+            </div>
+            <div class="col-md-3">
+              <label for="shipping_zip" class="form-label">ZIP / Postal</label>
+              {{ form.shipping_zip(class="form-control", id="shipping_zip",
+                                   **{"data-testid": "shipping-zip-input"}) }}
+              {% for err in form.shipping_zip.errors %}<div class="form-text text-danger">{{ err }}</div>{% endfor %}
+            </div>
+            <div class="col-md-3">
+              <label for="shipping_country" class="form-label">Country</label>
+              {{ form.shipping_country(class="form-control", id="shipping_country",
+                                       **{"data-testid": "shipping-country-input"}) }}
+              {% for err in form.shipping_country.errors %}<div class="form-text text-danger">{{ err }}</div>{% endfor %}
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="d-flex gap-2 mt-3">
+        <a href="{{ url_for('shop.cart') }}" class="btn btn-outline-secondary"
+           data-testid="checkout-back-btn">Back to cart</a>
+        <button type="submit" class="btn btn-primary ms-auto"
+                data-testid="checkout-shipping-submit-btn">Continue to delivery</button>
+      </div>
+    </form>
+  </div>
+  <div class="col-lg-4">
+    {% include "shop/_checkout_summary.html" %}
+  </div>
+</div>
+{% endblock %}

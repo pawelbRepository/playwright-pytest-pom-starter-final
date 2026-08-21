@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Admin sign-in{% endblock %}
+
+{% block content %}
+<div class="card auth-card shadow-sm border-primary" id="admin-login-card">
+  <div class="card-body">
+    <h1 class="h3 mb-3 text-primary" id="admin-login-title">Admin sign-in</h1>
+    <p class="text-muted small">Restricted area. Admin credentials required.</p>
+
+    <form method="post" novalidate id="admin-login-form">
+      {{ form.hidden_tag() }}
+      <div class="mb-3">
+        <label for="email" class="form-label">Email</label>
+        {{ form.email(class="form-control", id="email", autocomplete="username", autofocus=True) }}
+        {% for err in form.email.errors %}<div class="form-text text-danger">{{ err }}</div>{% endfor %}
+      </div>
+      <div class="mb-3">
+        <label for="password" class="form-label">Password</label>
+        {{ form.password(class="form-control", id="password", autocomplete="current-password") }}
+        {% for err in form.password.errors %}<div class="form-text text-danger">{{ err }}</div>{% endfor %}
+      </div>
+      <button type="submit" class="btn btn-primary w-100" id="admin-login-submit">Sign in to admin</button>
+    </form>
+
+    <hr class="my-4">
+    <p class="small text-center mb-0">
+      <a href="{{ url_for('auth.login') }}" id="customer-login-link">Customer sign-in instead</a>
+    </p>
+  </div>
+</div>
+{% endblock %}

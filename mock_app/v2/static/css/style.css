@@ -1,0 +1,111 @@
+/* ShopMock v2 — adds dark-mode tweaks + new component styles */
+
+.product-card {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.product-card .card-img-top {
+  height: 200px;
+  object-fit: contain;
+  background-color: var(--bs-tertiary-bg);
+  padding: 1rem;
+}
+
+.product-card .card-body {
+  display: flex;
+  flex-direction: column;
+}
+
+.product-card .card-title {
+  font-size: 1rem;
+  margin-bottom: 0.25rem;
+}
+
+.product-card .product-price {
+  font-weight: 600;
+  font-size: 1.1rem;
+}
+
+.product-card .product-sku {
+  font-size: 0.75rem;
+  color: var(--bs-secondary-color);
+}
+
+.product-detail-image {
+  max-width: 100%;
+  max-height: 400px;
+  object-fit: contain;
+  background-color: var(--bs-tertiary-bg);
+  padding: 1rem;
+}
+
+.order-summary {
+  background-color: var(--bs-tertiary-bg);
+  border-radius: 0.5rem;
+  padding: 1rem;
+}
+
+.auth-card {
+  max-width: 480px;
+  margin: 2rem auto;
+}
+
+.empty-state {
+  text-align: center;
+  padding: 3rem 1rem;
+  color: var(--bs-secondary-color);
+}
+
+/* Stars for ratings */
+.stars {
+  letter-spacing: 2px;
+  font-size: 1.1rem;
+  color: #f0ad4e;
+}
+
+.stars-empty {
+  color: var(--bs-secondary-color);
+}
+
+/* Checkout wizard step indicator */
+.checkout-steps {
+  display: flex;
+  gap: 0.5rem;
+  margin-bottom: 1.5rem;
+}
+
+.checkout-step {
+  flex: 1;
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.25rem;
+  background-color: var(--bs-secondary-bg);
+  color: var(--bs-secondary-color);
+  text-align: center;
+  font-size: 0.875rem;
+}
+
+.checkout-step.active {
+  background-color: var(--bs-primary);
+  color: white;
+  font-weight: 600;
+}
+
+.checkout-step.done {
+  background-color: var(--bs-success);
+  color: white;
+}
+
+.review-card {
+  padding: 0.75rem 0;
+  border-bottom: 1px solid var(--bs-border-color);
+}
+
+.review-card:last-child {
+  border-bottom: none;
+}
+
+.wishlist-icon-active {
+  color: #dc3545;
+}

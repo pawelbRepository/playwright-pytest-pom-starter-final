@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block title %}Admin dashboard{% endblock %}
+
+{% block content %}
+<h1 class="h3 mb-4" data-testid="admin-dashboard-title">Admin dashboard</h1>
+
+<div class="row g-3 mb-4" data-testid="admin-stats">
+  <div class="col-md-3">
+    <div class="card text-bg-primary" data-testid="stat-products">
+      <div class="card-body">
+        <div class="small text-uppercase">Products</div>
+        <div class="display-6" data-testid="stat-products-value">{{ stats.products }}</div>
+        <div class="small">{{ stats.active_products }} active</div>
+      </div>
+    </div>
+  </div>
+  <div class="col-md-3">
+    <div class="card text-bg-success" data-testid="stat-orders">
+      <div class="card-body">
+        <div class="small text-uppercase">Orders</div>
+        <div class="display-6" data-testid="stat-orders-value">{{ stats.orders }}</div>
+      </div>
+    </div>
+  </div>
+  <div class="col-md-3">
+    <div class="card text-bg-info" data-testid="stat-customers">
+      <div class="card-body">
+        <div class="small text-uppercase">Customers</div>
+        <div class="display-6" data-testid="stat-customers-value">{{ stats.customers }}</div>
+      </div>
+    </div>
+  </div>
+  <div class="col-md-3">
+    <div class="card text-bg-warning" data-testid="stat-categories">
+      <div class="card-body">
+        <div class="small text-uppercase">Categories</div>
+        <div class="display-6" data-testid="stat-categories-value">{{ stats.categories }}</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<h2 class="h5 mb-3">Recent orders</h2>
+
+{% if recent_orders %}
+<table class="table" data-testid="admin-recent-orders-table">
+  <thead>
+    <tr><th>Order #</th><th>Date</th><th>Customer</th><th class="text-end">Total</th><th>Status</th><th></th></tr>
+  </thead>
+  <tbody>
+    {% for order in recent_orders %}
+      <tr data-order-id="{{ order.id }}" data-testid="admin-recent-order-row">
+        <td>{{ order.order_number }}</td>
+        <td>{{ order.created_at.strftime('%Y-%m-%d') }}</td>
+        <td>{{ order.user.email }}</td>
+        <td class="text-end">${{ "%.2f"|format(order.total) }}</td>
+        <td><span class="badge bg-secondary">{{ order.status }}</span></td>
+        <td>
+          <a href="{{ url_for('admin.order_detail', order_id=order.id) }}"
+             class="btn btn-sm btn-outline-secondary">View</a>
+        </td>
+      </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+  <div class="empty-state"><p>No orders yet.</p></div>
+{% endif %}
+{% endblock %}

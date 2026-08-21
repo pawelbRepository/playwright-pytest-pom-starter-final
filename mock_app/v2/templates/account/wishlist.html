@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}My wishlist{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-4">
+  <h1 class="h3 mb-0" data-testid="wishlist-title">My wishlist</h1>
+  <span class="text-secondary small" data-testid="wishlist-count">{{ items|length }} items</span>
+</div>
+
+{% if items %}
+<div class="row row-cols-1 row-cols-sm-2 row-cols-md-3 g-3" data-testid="wishlist-grid">
+  {% for item in items %}
+    <div class="col">
+      <div class="card product-card shadow-sm h-100"
+           data-product-id="{{ item.product_id }}" data-sku="{{ item.product.sku }}"
+           data-testid="wishlist-card" data-testid-sku="{{ item.product.sku }}">
+        <a href="{{ url_for('shop.product_detail', product_id=item.product_id) }}"
+           class="text-decoration-none">
+          <img src="{{ url_for('static', filename='images/' ~ item.product.image_filename) }}"
+               class="card-img-top" alt="{{ item.product.name }}">
+        </a>
+        <div class="card-body">
+          <h2 class="card-title">
+            <a href="{{ url_for('shop.product_detail', product_id=item.product_id) }}"
+               class="text-decoration-none text-reset"
+               data-testid="wishlist-card-name">{{ item.product.name }}</a>
+          </h2>
+          <div class="product-sku" data-testid="wishlist-card-sku">{{ item.product.sku }}</div>
+          <div class="mt-auto pt-2 d-flex justify-content-between align-items-center">
+            <span class="product-price" data-testid="wishlist-card-price">
+              ${{ "%.2f"|format(item.product.price) }}
+            </span>
+            <form action="{{ url_for('account.wishlist_remove', product_id=item.product_id) }}"
+                  method="post">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button type="submit" class="btn btn-sm btn-outline-danger"
+                      data-testid="wishlist-card-remove-btn">Remove</button>
+            </form>
+          </div>
+        </div>
+      </div>
+    </div>
+  {% endfor %}
+</div>
+{% else %}
+  <div class="empty-state" data-testid="wishlist-empty">
+    <p>Your wishlist is empty.</p>
+    <a href="{{ url_for('shop.catalog') }}" class="btn btn-primary"
+       data-testid="wishlist-empty-shop-btn">Browse products</a>
+  </div>
+{% endif %}
+{% endblock %}

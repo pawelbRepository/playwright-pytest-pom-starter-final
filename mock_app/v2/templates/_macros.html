@@ -1,0 +1,20 @@
+{% macro stars(rating, count=None) %}
+  {% set filled = rating|round(0, 'floor')|int %}
+  <span class="stars" data-testid="rating-stars" data-rating="{{ rating }}">
+    {% for i in range(1, 6) %}
+      {% if i <= filled %}★{% else %}<span class="stars-empty">★</span>{% endif %}
+    {% endfor %}
+  </span>
+  {% if count is not none %}
+    <span class="text-secondary small ms-1" data-testid="rating-count">({{ count }})</span>
+  {% endif %}
+{% endmacro %}
+
+{% macro checkout_steps(step_classes) %}
+  <div class="checkout-steps" data-testid="checkout-steps">
+    <div class="checkout-step {{ step_classes.shipping }}" data-testid="checkout-step-shipping">1. Shipping</div>
+    <div class="checkout-step {{ step_classes.delivery }}" data-testid="checkout-step-delivery">2. Delivery</div>
+    <div class="checkout-step {{ step_classes.payment }}" data-testid="checkout-step-payment">3. Payment</div>
+    <div class="checkout-step {{ step_classes.review }}" data-testid="checkout-step-review">4. Review</div>
+  </div>
+{% endmacro %}

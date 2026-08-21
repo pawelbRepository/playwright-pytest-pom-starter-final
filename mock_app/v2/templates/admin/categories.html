@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}Categories — Admin{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-4">
+  <h1 class="h3 mb-0" data-testid="admin-categories-title">Categories</h1>
+  <a href="{{ url_for('admin.category_new') }}" class="btn btn-primary"
+     data-testid="admin-new-category-btn">+ New category</a>
+</div>
+
+{% if categories %}
+<table class="table align-middle" data-testid="admin-categories-table">
+  <thead>
+    <tr><th>Slug</th><th>Name</th><th>Products</th><th></th></tr>
+  </thead>
+  <tbody>
+    {% for c in categories %}
+      <tr data-category-id="{{ c.id }}" data-slug="{{ c.slug }}"
+          data-testid="admin-category-row">
+        <td data-testid="admin-category-slug">{{ c.slug }}</td>
+        <td data-testid="admin-category-name">{{ c.name }}</td>
+        <td>{{ c.products|length }}</td>
+        <td class="text-end">
+          <a href="{{ url_for('admin.category_edit', category_id=c.id) }}"
+             class="btn btn-sm btn-outline-secondary"
+             data-testid="admin-category-edit-btn">Edit</a>
+          <form action="{{ url_for('admin.category_delete', category_id=c.id) }}" method="post"
+                class="d-inline" onsubmit="return confirm('Delete this category?');">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button type="submit" class="btn btn-sm btn-outline-danger"
+                    data-testid="admin-category-delete-btn">Delete</button>
+          </form>
+        </td>
+      </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+  <div class="empty-state" data-testid="admin-categories-empty">
+    <p>No categories yet.</p>
+  </div>
+{% endif %}
+{% endblock %}

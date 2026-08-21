@@ -1,0 +1,41 @@
+reports/
+__pycache__/
+.pytest_cache/
+*.pyc
+.env
+auth.json
+
+# Local working snapshots of the repo. One of these (a *.plik archive) sat
+# untracked in the root carrying .env, auth.json AND config/environments.json —
+# every path the three rules around this line exist to keep out — so a single
+# `git add -A` would have committed all three inside a binary no diff review
+# reads and no secret scanner parses. Keep archives out of the tree entirely;
+# this is the backstop, not the policy.
+*.plik
+*.zip
+*.7z
+*.rar
+.idea/
+
+# Virtualenv — the Quick start creates it inside the repo root.
+.venv/
+venv/
+
+# Persistent browser profiles (FW_USE_BROWSER_PROFILE). Thousands of binary
+# files AND a live authenticated session — never commit one. The glob also
+# covers the per-worker directories xdist creates (.browser-profile-gw0 …)
+# and the legacy .chrome-profile name.
+.browser-profile*/
+.chrome-profile*/
+
+*.egg-info/
+*.db
+mock_app/**/instance/
+instance/
+
+# Per-environment URLs + account data. Local-only: each dev/CI creates it from
+# the tracked template below. The template MUST stay in version control — it is
+# the schema adopters copy, and it carries password sentinels only, never a real
+# secret (real values arrive at runtime from TEST_PASSWORD / TEST_ADMIN_PASSWORD).
+config/environments.json
+!config/environments.example.json

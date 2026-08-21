@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Shop{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-4">
+  <h1 class="h3 mb-0" id="catalog-title">Shop catalog</h1>
+  <span class="text-muted small" id="catalog-count">{{ products|length }} products</span>
+</div>
+
+{% if products %}
+  <div class="row row-cols-1 row-cols-sm-2 row-cols-md-3 row-cols-lg-4 g-3" id="product-grid">
+    {% for product in products %}
+      <div class="col">
+        <div class="card product-card shadow-sm h-100" data-product-id="{{ product.id }}" data-sku="{{ product.sku }}">
+          <a href="{{ url_for('shop.product_detail', product_id=product.id) }}" class="text-decoration-none text-dark">
+            <img src="{{ url_for('static', filename='images/' ~ product.image_filename) }}"
+                 class="card-img-top" alt="{{ product.name }}">
+          </a>
+          <div class="card-body">
+            <h2 class="card-title">
+              <a href="{{ url_for('shop.product_detail', product_id=product.id) }}"
+                 class="text-decoration-none text-dark product-name">{{ product.name }}</a>
+            </h2>
+            <div class="product-sku">{{ product.sku }}</div>
+            <div class="mt-auto pt-2 d-flex justify-content-between align-items-center">
+              <span class="product-price">${{ "%.2f"|format(product.price) }}</span>
+              <a href="{{ url_for('shop.product_detail', product_id=product.id) }}"
+                 class="btn btn-sm btn-outline-primary view-product-btn">View</a>
+            </div>
+          </div>
+        </div>
+      </div>
+    {% endfor %}
+  </div>
+{% else %}
+  <div class="empty-state" id="catalog-empty">
+    <p>No products available.</p>
+  </div>
+{% endif %}
+{% endblock %}

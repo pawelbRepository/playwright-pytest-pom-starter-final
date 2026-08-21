@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}Sign in{% endblock %}
+
+{% block content %}
+<div class="card auth-card shadow-sm" id="login-card" data-testid="login-card">
+  <div class="card-body">
+    <h1 class="h3 mb-3" id="login-title" data-testid="login-title">Sign in</h1>
+    <p class="text-secondary small">Sign in to your customer account to shop and view orders.</p>
+
+    <form method="post" novalidate id="login-form" data-testid="login-form">
+      {{ form.hidden_tag() }}
+      <div class="mb-3">
+        <label for="email" class="form-label">Email</label>
+        {{ form.email(class="form-control", id="email", autocomplete="username",
+                      autofocus=True, **{"data-testid": "login-email-input"}) }}
+        {% for err in form.email.errors %}
+          <div class="form-text text-danger" data-testid="login-email-error">{{ err }}</div>
+        {% endfor %}
+      </div>
+      <div class="mb-3">
+        <label for="password" class="form-label">Password</label>
+        {{ form.password(class="form-control", id="password", autocomplete="current-password",
+                         **{"data-testid": "login-password-input"}) }}
+        {% for err in form.password.errors %}
+          <div class="form-text text-danger" data-testid="login-password-error">{{ err }}</div>
+        {% endfor %}
+      </div>
+      <div class="mb-3 form-check">
+        {{ form.remember(class="form-check-input", id="remember",
+                         **{"data-testid": "login-remember-checkbox"}) }}
+        <label class="form-check-label" for="remember">Remember me</label>
+      </div>
+      <button type="submit" class="btn btn-primary w-100" id="login-submit"
+              data-testid="login-submit-btn">Sign in</button>
+    </form>
+
+    <hr class="my-4">
+    <p class="small text-center mb-0">
+      Don't have an account?
+      <a href="{{ url_for('auth.register') }}" data-testid="register-link">Create one</a>.
+    </p>
+    <p class="small text-center mt-2 mb-0 text-secondary">
+      Admin? <a href="{{ url_for('auth.admin_login') }}" data-testid="admin-login-link">Admin sign-in</a>
+    </p>
+  </div>
+</div>
+{% endblock %}

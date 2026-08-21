@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+{% block title %}{{ order.order_number }} — Admin{% endblock %}
+
+{% block content %}
+<nav aria-label="breadcrumb">
+  <ol class="breadcrumb">
+    <li class="breadcrumb-item"><a href="{{ url_for('admin.orders') }}">Orders</a></li>
+    <li class="breadcrumb-item active">{{ order.order_number }}</li>
+  </ol>
+</nav>
+
+<div class="card shadow-sm" data-order-id="{{ order.id }}" data-testid="admin-order-detail-card">
+  <div class="card-body">
+    <div class="d-flex justify-content-between align-items-start">
+      <div>
+        <h1 class="h3 mb-1" data-testid="admin-order-detail-number">{{ order.order_number }}</h1>
+        <div class="text-secondary small">{{ order.created_at.strftime('%Y-%m-%d %H:%M') }}</div>
+      </div>
+      <span class="badge bg-success fs-6" data-testid="admin-order-detail-status">{{ order.status }}</span>
+    </div>
+
+    <hr>
+
+    <div class="row g-4">
+      <div class="col-md-6">
+        <h2 class="h6">Customer</h2>
+        <p class="mb-0">
+          <strong>{{ order.user.full_name }}</strong><br>
+          <span class="text-secondary">{{ order.user.email }}</span>
+        </p>
+      </div>
+      <div class="col-md-6">
+        <h2 class="h6">Shipping address</h2>
+        <p class="mb-0">
+          {{ order.shipping_full_name }}<br>
+          {{ order.shipping_address }}<br>
+          {{ order.shipping_zip }} {{ order.shipping_city }}<br>
+          {{ order.shipping_country }}
+        </p>
+      </div>
+    </div>
+
+    <h2 class="h6 mt-4">Items</h2>
+    <table class="table">
+      <thead>
+        <tr><th>Product</th><th class="text-end">Unit price</th><th class="text-end">Qty</th><th class="text-end">Subtotal</th></tr>
+      </thead>
+      <tbody>
+        {% for item in order.items %}
+          <tr>
+            <td>{{ item.product_name }}</td>
+            <td class="text-end">${{ "%.2f"|format(item.unit_price) }}</td>
+            <td class="text-end">{{ item.quantity }}</td>
+            <td class="text-end">${{ "%.2f"|format(item.line_total) }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+      <tfoot>
+        {% if order.coupon_code %}
+          <tr><th colspan="3" class="text-end">Coupon ({{ order.coupon_code }})</th>
+              <th class="text-end text-success">-${{ "%.2f"|format(order.discount) }}</th></tr>
+        {% endif %}
+        {% if order.shipping_cost > 0 %}
+          <tr><th colspan="3" class="text-end">Shipping</th>
+              <th class="text-end">${{ "%.2f"|format(order.shipping_cost) }}</th></tr>
+        {% endif %}
+        <tr><th colspan="3" class="text-end">Total</th>
+            <th class="text-end">${{ "%.2f"|format(order.total) }}</th></tr>
+      </tfoot>
+    </table>
+
+    {% if order.allowed_next_statuses %}
+      <h2 class="h6 mt-3">Update status</h2>
+      <div class="d-flex gap-2" data-testid="admin-order-status-actions">
+        {% for target in order.allowed_next_statuses %}
+          <form method="post" data-testid="admin-order-status-form" data-target="{{ target }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="target" value="{{ target }}">
+            <button type="submit" class="btn btn-sm btn-primary"
+                    data-testid="admin-order-status-btn-{{ target }}">
+              Mark as {{ target }}
+            </button>
+          </form>
+        {% endfor %}
+      </div>
+    {% else %}
+      <p class="text-secondary small mt-2" data-testid="admin-order-status-final">
+        This order has reached a final status.
+      </p>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}
