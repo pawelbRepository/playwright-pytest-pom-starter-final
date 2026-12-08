@@ -10,7 +10,7 @@ from core.base_page import BasePage
 from core.page_factory import PageFactory
 from pages.components.admin_navbar import AdminNavbar
 from pages.components.flash_messages import FlashMessages
-from infrastructure.action_logging import named
+from infrastructure.action_logging import named, reader_step
 from utils.selector_escape import css_string
 
 # Navigation targets: imported lazily INSIDE the methods that return them
@@ -71,6 +71,10 @@ class AdminCategoriesPage(BasePage):
     def is_page_loaded(self) -> bool:
         return self._title.is_visible()
 
+    def wait_until_loaded(self) -> "AdminCategoriesPage":
+        expect(self._title).to_be_visible()
+        return self
+
     def is_empty(self) -> bool:
         # Instant DOM check — see CartPage.is_empty docstring.
         return self._empty.count() > 0
@@ -79,7 +83,7 @@ class AdminCategoriesPage(BasePage):
         """True if a category row for *slug* is present in the table."""
         return self._row_for_slug(slug).count() > 0
 
-    @allure.step("Get row name for category slug")
+    @reader_step("Get row name for category slug")
     def get_row_name(self, slug: str) -> str:
         return self._row_for_slug(slug).locator(self._row_name_css).inner_text().strip()
 
@@ -91,8 +95,7 @@ class AdminCategoriesPage(BasePage):
         form = PageFactory.create(AdminCategoryFormPage, self.page)
         # Form has no static PATH (new/edit share a template); sync on its
         # slug field via web-first expect instead of wait_for_url.
-        expect(form._slug_input).to_be_visible()
-        return form
+        return form.wait_until_loaded()
 
     @allure.step("Click Edit for category slug")
     def click_edit_for(self, slug: str) -> "AdminCategoryFormPage":
@@ -103,8 +106,7 @@ class AdminCategoriesPage(BasePage):
         edit_btn.click()
         form = PageFactory.create(AdminCategoryFormPage, self.page)
         # Form has no static PATH; sync on its slug field.
-        expect(form._slug_input).to_be_visible()
-        return form
+        return form.wait_until_loaded()
 
     @allure.step("Click Delete for category slug")
     def click_delete_for(self, slug: str) -> "AdminCategoriesPage":

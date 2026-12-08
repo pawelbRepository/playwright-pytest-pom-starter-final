@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import allure
-from playwright.sync_api import Locator, Page
+from playwright.sync_api import Locator, Page, expect
 
 from core.base_page import BasePage
 from core.page_factory import PageFactory
@@ -56,6 +56,10 @@ class CheckoutPaymentPage(BasePage):
     def is_page_loaded(self) -> bool:
         return self._form.is_visible()
 
+    def wait_until_loaded(self) -> "CheckoutPaymentPage":
+        expect(self._form).to_be_visible()
+        return self
+
     @allure.step("Fill payment card (step 3)")
     def fill_payment(self, card: MockCard) -> "CheckoutPaymentPage":
         self._card_number.fill(card.number)
@@ -71,4 +75,4 @@ class CheckoutPaymentPage(BasePage):
         self._submit_button.click()
         review = PageFactory.create(CheckoutReviewPage, self.page)
         self.page.wait_for_url(f"**{review.PATH}")
-        return review
+        return review.wait_until_loaded()

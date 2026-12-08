@@ -6,11 +6,11 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-import allure
 from playwright.sync_api import Locator
 
 from core.page_factory import version_page
 from core.types import AppVersion
+from infrastructure.action_logging import reader_step
 from pages.order_confirmation_page import OrderConfirmationPage
 from utils.money import parse_money
 
@@ -63,11 +63,11 @@ class V2OrderConfirmationPage(OrderConfirmationPage):
         # confirmation by the time this page object exists.
         return self._order_coupon.count() > 0
 
-    @allure.step("Get order coupon line")
+    @reader_step("Get order coupon line")
     def get_coupon_text(self) -> str:
         return self._order_coupon.inner_text().strip()
 
-    @allure.step("Get order discount")
+    @reader_step("Get order discount")
     def get_discount_value(self) -> Decimal:
         """The discount off this order's coupon line.
 

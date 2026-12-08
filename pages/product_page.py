@@ -13,10 +13,11 @@ import re
 from decimal import Decimal
 
 import allure
-from playwright.sync_api import Locator, Page
+from playwright.sync_api import Locator, Page, expect
 
 from core.base_page import BasePage
 from core.page_factory import PageFactory
+from infrastructure.action_logging import reader_step
 from pages.components.customer_navbar import CustomerNavbar
 from pages.components.flash_messages import FlashMessages
 from utils.money import parse_money
@@ -62,26 +63,30 @@ class ProductPage(BasePage):
     def is_page_loaded(self) -> bool:
         return self._name.is_visible()
 
+    def wait_until_loaded(self) -> "ProductPage":
+        expect(self._name).to_be_visible()
+        return self
+
     # ── Queries ──────────────────────────────────────────────
-    @allure.step("Get product name")
+    @reader_step("Get product name")
     def get_name(self) -> str:
         return self._name.inner_text().strip()
 
-    @allure.step("Get product SKU")
+    @reader_step("Get product SKU")
     def get_sku(self) -> str:
         raw = self._sku.inner_text().strip()
         m = _SKU_RE.search(raw)
         return m.group(1) if m else raw
 
-    @allure.step("Get product price (raw)")
+    @reader_step("Get product price (raw)")
     def get_price_text(self) -> str:
         return self._price.inner_text().strip()
 
-    @allure.step("Get product price (Decimal)")
+    @reader_step("Get product price (Decimal)")
     def get_price_value(self) -> Decimal:
         return parse_money(self.get_price_text())
 
-    @allure.step("Get stock text")
+    @reader_step("Get stock text")
     def get_stock_text(self) -> str:
         return self._stock.inner_text().strip()
 

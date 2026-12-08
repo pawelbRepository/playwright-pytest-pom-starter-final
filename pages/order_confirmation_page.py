@@ -10,10 +10,11 @@ from decimal import Decimal
 from typing import TYPE_CHECKING
 
 import allure
-from playwright.sync_api import Locator, Page
+from playwright.sync_api import Locator, Page, expect
 
 from core.base_page import BasePage
 from core.page_factory import PageFactory
+from infrastructure.action_logging import reader_step
 from pages.components.customer_navbar import CustomerNavbar
 from pages.components.flash_messages import FlashMessages
 from utils.money import parse_money
@@ -88,23 +89,27 @@ class OrderConfirmationPage(BasePage):
     def is_page_loaded(self) -> bool:
         return self._title.is_visible()
 
-    @allure.step("Get order number from confirmation")
+    def wait_until_loaded(self) -> "OrderConfirmationPage":
+        expect(self._title).to_be_visible()
+        return self
+
+    @reader_step("Get order number from confirmation")
     def get_order_number(self) -> str:
         return self._order_number.inner_text().strip()
 
-    @allure.step("Get order status from confirmation")
+    @reader_step("Get order status from confirmation")
     def get_status(self) -> str:
         return self._order_status.inner_text().strip()
 
-    @allure.step("Get order total from confirmation")
+    @reader_step("Get order total from confirmation")
     def get_total_value(self) -> Decimal:
         return parse_money(self._order_total.inner_text())
 
-    @allure.step("Get payment summary from confirmation")
+    @reader_step("Get payment summary from confirmation")
     def get_payment_summary(self) -> str:
         return self._order_payment.inner_text().strip()
 
-    @allure.step("Get shipping summary from confirmation")
+    @reader_step("Get shipping summary from confirmation")
     def get_shipping_summary(self) -> str:
         return self._order_shipping.inner_text().strip()
 
@@ -115,7 +120,7 @@ class OrderConfirmationPage(BasePage):
         self._back_to_shop_button.click()
         catalog = PageFactory.create(CatalogPage, self.page)
         self.page.wait_for_url(f"**{catalog.PATH}")
-        return catalog
+        return catalog.wait_until_loaded()
 
     @allure.step("Click View my orders")
     def click_view_orders(self) -> "OrdersPage":
@@ -124,4 +129,4 @@ class OrderConfirmationPage(BasePage):
         self._view_orders_button.click()
         orders = PageFactory.create(OrdersPage, self.page)
         self.page.wait_for_url(f"**{orders.PATH}")
-        return orders
+        return orders.wait_until_loaded()

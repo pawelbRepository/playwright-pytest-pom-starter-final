@@ -27,6 +27,7 @@ _QUIET_KEYS = [
     ("autofill", "credit_card_enabled"),
     ("autofill", "profile_enabled"),
     ("payments", "can_make_payment_enabled"),
+    ("download", "prompt_for_download"),
 ]
 
 

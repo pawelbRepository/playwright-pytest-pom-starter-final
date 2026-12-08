@@ -1,0 +1,74 @@
+---
+description: Config, secrets and logging — FW_* Settings, .env loading, environments.json, Secret, timeout tiers
+globs: config/**/*.py,tests/conftest.py,infrastructure/**/*.py,utils/secret.py
+alwaysApply: false
+---
+
+# Config, secrets, logging
+
+## One family, one loading path
+
+Framework knobs are `Settings` fields read from `FW_*` variables. Add a field —
+never a raw `os.getenv`. The exceptions read raw on purpose are
+`TEST_PASSWORD`, `TEST_ADMIN_PASSWORD` (secrets that must not live in a
+settings model), `PYTEST_XDIST_WORKER` (set by the runner) and
+`PYTEST_DEBUG_TEMPROOT` (pytest's own temp-root variable, which conftest only
+defaults). `tests/unit/test_env_var_inventory.py` is the ledger of all four.
+
+`Settings` uses `extra="forbid"` and binds no `env_file=`. **Keep both.**
+pydantic-settings' dotenv source ignores `env_prefix` and would hand the model
+every key in `.env`, forcing `extra="ignore"`. Instead `tests/conftest.py`
+calls `load_dotenv()` into `os.environ` before anything reads configuration,
+so the prefix filter still applies.
+
+`extra="forbid"` cannot see a mistyped `FW_*` name — it never reaches the
+model. `assert_known_env_vars()` sweeps the environment for that, after the
+`.env` load, so it covers typos in the file too. A field the RUN fills in
+(`env_name`, from `--env`) is listed in `RUN_FILLED_FIELDS`, and exporting it
+is refused with a hint.
+
+## environments.json
+
+`config/environments.json` holds each environment's entry;
+`config/env_model.py` decides which keys are read. Five are required —
+`APP_URL`, `APP_VERSION`, `USER_EMAIL`, `USER_NAME`, `USER_PASSWORD` — and all
+but `USER_PASSWORD` must be non-empty (`TEST_PASSWORD` fills it at runtime).
+`pytest_sessionstart` checks the selected entry with
+`Environment.from_dict`, ending the run with one `UsageError` (exit 4) before
+collection. `tests/test_wiring_contract.py` checks the files themselves, and
+fails on a read of a `Settings` attribute that does not exist (pydantic raises
+only when the line runs). An `APP_VERSION` that is present but no `AppVersion`
+member warns at collection, and every test then errors in the `settings`
+fixture.
+
+## Secrets
+
+Credentials go through `Secret` (`utils/secret.py`), which masks in `repr` and
+`str` while `Locator.fill` still sends the real characters. `Environment`
+wraps the passwords itself. The channel to watch is Allure: `@allure.step`
+serialises a decorated method's arguments with `str(value)`, so a plain
+`password: str` parameter lands verbatim in every report — only a `Secret`
+is masked there.
+
+## Timeout tiers
+
+Tiers are seconds in `Settings`; `BasePage._ms` converts them for locator
+calls, and conftest converts the ones it applies itself.
+
+| `Settings` field | Where it applies |
+|---|---|
+| `probe_timeout` | `self._probe_timeout` |
+| `default_timeout` | `self._timeout` |
+| `page_load_timeout` | `self._page_load_timeout`, navigation |
+| `assertion_timeout` | `expect(...)`, applied by conftest — no `BasePage` attribute |
+
+The validator rejects a non-positive tier and any break in the chain
+`probe ≤ default ≤ assertion ≤ page_load`. A new tier needs its own place in
+that chain, or it is unconstrained.
+
+## Action logging
+
+`infrastructure/action_logging.py` patches `Locator` / `Page` once, centrally,
+and logs every action and read. Do not add a `click(element)` /
+`get_text(element)` helper layer — call Playwright inside page objects and let
+the instrumentation record it.

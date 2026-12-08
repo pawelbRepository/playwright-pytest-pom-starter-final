@@ -73,7 +73,7 @@ z pamięci i literówka musi krzyczeć.
 ```bash
 TEST_PASSWORD=Pass123!        # bez prefiksu FW_ -> dowolne, Settings tego nie widzi
 JIRA_TOKEN=abc123             # Twoja własna zmienna — w porządku
-FW_HEADLESS=true              # z prefiksem -> musi być jedną z 34 gałek
+FW_HEADLESS=true              # z prefiksem -> musi być jedną z gałek z tabeli w README
 FW_MOJA_GALKA=x               # <- RuntimeError przy starcie: nieznana zmienna FW_*
 ```
 
@@ -85,8 +85,8 @@ W `environments.json` **pięć kluczy jest obowiązkowych** (`APP_URL`, `APP_VER
 > walidację i… przepadnie, bo nic tego nie czyta. Żeby nowy klucz działał, trzeba dodać pole
 > i linię w `from_dict` w `config/env_model.py` — sama edycja JSON-a nic nie daje.
 
-> ⚠️ **`APP_VERSION` musi się zgadzać co do znaku** — `"1.0"` albo `"2.0"`. To jedyne pole,
-> którego `from_dict` nie sprawdza merytorycznie (jest zwykłym `str`), a deselekcja wersji
+> ⚠️ **`APP_VERSION` musi się zgadzać co do znaku** — `"1.0"` albo `"2.0"`. To jedyne pole
+> sterujące deselekcją, którego `from_dict` nie sprawdza merytorycznie (jest zwykłym `str`), a deselekcja wersji
 > porównuje je dosłownie z `AppVersion`. Przy `"2"`, `"v2"` czy `"2.0 "` deselekcja
 > **przestaje działać** i testy `v2` zostają wybrane. Przebieg NIE świeci jednak na
 > zielono: fixture `settings` podaje tę samą wartość do `Settings(app_version=…)`,
@@ -100,8 +100,8 @@ W `environments.json` **pięć kluczy jest obowiązkowych** (`APP_URL`, `APP_VER
 |---|---|
 | `FW_HEADLESSS=true` | `RuntimeError` przy starcie z nazwą zmiennej |
 | `FW_HEADLESS=moze` | `ValidationError` — zły typ wartości |
-| `APP_UR` zamiast `APP_URL` | `ValueError: missing required keys` |
-| `"APP_VERSION": "2"` zamiast `"2.0"` | `UserWarning` przy kolekcji z podaną wartością i listą dozwolonych |
+| `APP_UR` zamiast `APP_URL` | `UsageError` na starcie sesji, kod 4 (…missing required keys: APP_URL) |
+| `"APP_VERSION": "2"` zamiast `"2.0"` | `UserWarning` przy kolekcji z podaną wartością i listą dozwolonych, potem ERROR w setupie każdego testu (fixture `settings`) |
 | `--env=literowka` | `UsageError` na starcie sesji, kod 4, z listą dostępnych środowisk — raz, zanim ruszy pierwszy test |
 | `MOJA_ZMIENNA=x` w `.env` | nic — i słusznie, to nie konfiguracja frameworka |
 
@@ -114,11 +114,11 @@ domyślne i potrafią zmienić wynik przebiegu bez śladu w komendzie:
 Get-ChildItem Env:FW_* ; Remove-Item Env:\FW_* -ErrorAction SilentlyContinue
 ```
 
-> Przebieg z `TEST_PASSWORD` ani w `.env`, ani w eksporcie pomija **całą sesję**. Goły pytest
+> Przebieg bez `TEST_PASSWORD` (ani w `.env`, ani w eksporcie) pomija **całą sesję**. Goły pytest
 > kończy to kodem **0** — wygląda jak sukces, nie wykonawszy niczego — więc framework podmienia
 > go na **4** (`USAGE_ERROR`) zawsze, gdy testy zostały zebrane, a żaden się nie wykonał, i
-> wypisuje w logu powód. Ten sam kod co pre-flight SUT-a: czwórka znaczy „źle uruchomione",
-> jedynka „aplikacja zepsuta". Na CI i tak nie polegaj na `.env` (jest gitignorowany, więc na
+> wypisuje w logu powód. Ten sam kod co pre-flight SUT-a: czwórka znaczy „źle uruchomione”,
+> jedynka „aplikacja zepsuta”. Na CI i tak nie polegaj na `.env` (jest gitignorowany, więc na
 > runnerze go nie ma): dawaj każdemu krokowi własny blok `env:` i sprawdzaj obecność sekretu
 > **przed** pytestem — guard jest siatką, nie zamiennikiem.
 
@@ -132,15 +132,15 @@ python mock_app/run_all.py
 
 ## 2. Szybka weryfikacja (KROK 1–3)
 
-### KROK 1 — framework bez przeglądarki (~3 s)
+### KROK 1 — framework bez przeglądarki (~20 s)
 
-Najszybszy test, że zmiany w kodzie są zdrowe. Nie potrzebuje ani przeglądarki, ani aplikacji:
+Najszybszy sprawdzian, czy zmiany w kodzie są zdrowe. Nie potrzebuje ani przeglądarki, ani aplikacji:
 
 ```powershell
 pytest -m framework
 ```
 
-**Oczekiwane:** `546 passed, 1 skipped, 68 deselected`.
+**Oczekiwane:** `727 passed, 1 skipped, 69 deselected` (liczba rośnie z każdym nowym testem frameworkowym).
 
 > Jeśli tu coś padnie, nie ma sensu iść dalej — problem jest w konfiguracji, nie w testach e2e.
 
@@ -152,17 +152,17 @@ pytest -m framework
 trzeba dołożyć drugi sygnał: marker albo ścieżkę.
 
 ```powershell
-pytest -k timeout -m framework      # 13 testów — marker jako opt-in
+pytest -k timeout -m framework      # 14 testów — marker jako opt-in
 pytest tests/unit -k timeout        # 12 testów — ścieżka jako opt-in
 pytest -k timeout                   # 0 — samo -k nie wystarcza
 ```
 
-> **Skąd różnica 13 vs 12.** Ścieżka `tests/unit` pomija strażników leżących bezpośrednio
-> w `tests/` — tutaj `test_named_timeout_tiers.py`. Marker `framework` obejmuje jedno i drugie,
+> **Skąd różnica 14 vs 12.** Ścieżka `tests/unit` pomija strażników leżących bezpośrednio
+> w `tests/` — tutaj dwa testy z `test_named_timeout_tiers.py` (`-k` dopasowuje też nazwę modułu). Marker `framework` obejmuje jedno i drugie,
 > więc gdy nie masz pewności, gdzie test leży, użyj `-m framework`.
 
 > Przy ścieżce `-m framework` jest zbędne: `pytest tests/unit` i `pytest tests/unit -m framework`
-> zbierają tyle samo (511). Ścieżka sama w sobie jest opt-inem.
+> zbierają tyle samo (679). Ścieżka sama w sobie jest opt-inem.
 
 ### KROK 2 — smoke v1
 
@@ -170,9 +170,9 @@ pytest -k timeout                   # 0 — samo -k nie wystarcza
 pytest -m smoke --env=shopmock_v1
 ```
 
-**Oczekiwane:** `12 passed` (12 zebranych z 595).
+**Oczekiwane:** `11 passed, 1 failed` (12 zebranych z 797); po usunięciu kanarka — `12 passed`.
 
-> ⚠️ Z **zasianą kanarką v1** ten przebieg daje **11 passed, 1 failed** — pada
+> ⚠️ Z **zasianym kanarkiem v1** ten przebieg daje **11 passed, 1 failed** — pada
 > `test_customer_can_complete_checkout` z `Locator.inner_text: Timeout 5000ms`.
 > Aplikacja jest sprawna, to celowy defekt. Zobacz sekcję 6.
 
@@ -182,16 +182,16 @@ pytest -m smoke --env=shopmock_v1
 pytest -m smoke --env=shopmock_v2
 ```
 
-**Oczekiwane:** `21 passed`. Kanarka v1 nie dotyka v2 (override v2 ma poprawny selektor),
-a kanarka v2 ma marker `regression`, więc do smoke'a nie wchodzi. Obie widać dopiero na
+**Oczekiwane:** `21 passed`. Kanarek v1 nie dotyka v2 (override v2 ma poprawny selektor),
+a kanarek v2 ma marker `regression`, więc do smoke'a nie wchodzi. Obie widać dopiero na
 pełnych przebiegach — sekcja 6.
 
 ### Podsumowanie
 
 | Krok | Komenda | Oczekiwane |
 |---|---|---|
-| 1 | `pytest -m framework` | 546 passed, 1 skipped, 68 deselected |
-| 2 | `pytest -m smoke --env=shopmock_v1` | 12 passed (11+1 z kanarką) |
+| 1 | `pytest -m framework` | 727 passed, 1 skipped, 69 deselected |
+| 2 | `pytest -m smoke --env=shopmock_v1` | 11 passed, 1 failed (kanarek v1) |
 | 3 | `pytest -m smoke --env=shopmock_v2` | 21 passed |
 
 > Pełne przebiegi obu wersji pokazują po jednej zasianej awarii — patrz sekcja 6.
@@ -217,17 +217,17 @@ pytest -m destructive --env=shopmock_v2
 pytest -m "not destructive" -n 3 --env=shopmock_v2
 ```
 
-**Oczekiwane:** `40 passed, 1 failed` — 41 testów e2e rozłożonych na 3 workery, a ta
-jedna porażka to **zasiana kanarka v2** (`test_seeded_reviews_are_visible`), która ma marker
+**Oczekiwane:** `41 passed, 1 failed` — 42 testy e2e rozłożone na 3 workery, a ta
+jedna porażka to **zasiany kanarek v2** (`test_seeded_reviews_are_visible`), który ma marker
 `regression`, więc wchodzi dopiero tutaj. Szczegóły w sekcji 6.
 
 > Gdyby przewodnik obiecywał tu grubo ponad setkę: to była liczba sprzed przejścia testów
 > frameworkowych na opt-in. Dziś `-m "not destructive"` **nie** wciąga suity frameworkowej —
 > uruchamiasz ją osobno w KROKU 1.
 
-### Dwie rzeczy, których się spodziewaj
+### Czego się spodziewać
 
-**1. Dwa raporty, nie jeden.** Każda faza tworzy własny folder `reports\run_<data>\`.
+**1. Dwa raporty, nie jeden.** Każda faza tworzy własny folder `reports\run_<timestamp>_<env>\`.
 Jeśli chcesz je złożyć w jeden raport Allure, wskaż obu przebiegom ten sam katalog:
 
 ```powershell
@@ -262,11 +262,11 @@ Trace jest `retain-on-failure`, więc przy zielonym przebiegu go nie zobaczysz.
 `--tracing on` zatrzymuje go też dla testów zielonych:
 
 ```powershell
-pytest -k add_to_cart_from_product_page --env=shopmock_v2 --tracing on
-Get-ChildItem (Get-ChildItem reports\run_* | Select-Object -Last 1).FullName
+pytest -k add_product_to_cart_shows_correct_subtotal --env=shopmock_v2 --tracing on
+Get-ChildItem (Get-ChildItem reports\run_* -Directory | Sort-Object LastWriteTime | Select-Object -Last 1).FullName
 
-To open Playwright Trace Viewer:
-python -m playwright show-trace reports/run_<timestamp>/playwright/.../trace.zip
+# Trace Viewer:
+python -m playwright show-trace reports/run_<timestamp>_shopmock_v2/playwright/.../trace.zip
 ```
 
 **Oczekiwane:** `allure`, `report.html`, `test.log` oraz podkatalog `playwright\`.
@@ -284,7 +284,7 @@ Jeśli `playwright\` nie ma, przekierowanie `--output` do folderu przebiegu nie 
 > profil i własny komplet artefaktów.
 
 **Waga nagrań.** Rozdzielczość to jedyne pokrętło jakości, jakie daje Playwright — nie ma
-bitrate'u, fps ani kodeka — a rozmiar pliku skaluje się z liczbą pikseli. Domyślnie wideo
+bitrate'u, fps ani kodeka. Domyślnie wideo
 dziedziczy rozmiar okna, ale ma własne zmienne, więc zmniejszysz je **bez** ruszania tego,
 co widzą testy:
 
@@ -301,7 +301,7 @@ $env:FW_VIDEO_WIDTH = '1280'; $env:FW_VIDEO_HEIGHT = '720'
 
 ### 4.2. Wyjście awaryjne na układ płaski
 
-Domyślnie artefakty jednego przebiegu lądują w jednym `reports\run_<data>\`.
+Domyślnie artefakty jednego przebiegu lądują w jednym `reports\run_<timestamp>_<env>\`.
 Dla skryptów adresujących artefakt **po nazwie** jest przełącznik:
 
 ```powershell
@@ -310,7 +310,7 @@ pytest -m framework
 Remove-Item Env:\FW_REPORT_PER_RUN_DIR
 ```
 
-**Oczekiwane:** artefakty jako `reports\report_<data>.html` i `reports\test_<data>.log`,
+**Oczekiwane:** artefakty jako `reports\report_<timestamp>.html` i `reports\test_<timestamp>.log`,
 bez nowego `run_*`.
 
 ### 4.3. Pełne przebiegi obu wersji
@@ -320,10 +320,10 @@ pytest --env=shopmock_v1
 pytest --env=shopmock_v2
 ```
 
-**Oczekiwane:** v1 — `34 zebrane z 595`; v2 — `68 zebrane z 595`.
+**Oczekiwane:** v1 — `35 zebranych z 797`; v2 — `69 zebranych z 797`.
 Różnica to testy oznaczone `v2`, deselekcjonowane na v1.
 
-> **Każda wersja pokaże `1 failed`** — po jednej zasianej kanarce, i to innego rodzaju:
+> **Każda wersja pokaże `1 failed`** — po jednym zasianym kanarku, i to innego rodzaju:
 > v1 wywala się na timeoucie lokatora, v2 na `assert 3 == 2`. Szczegóły w sekcji 6.
 
 ### 4.4. Szybka awaria, gdy aplikacja nie działa
@@ -352,7 +352,7 @@ wywołany w workerze xdist ubija go w trakcie testu, a kontroler przewraca się
 wtedy z kodem **3** i ścianą `INTERNALERROR`, nie pokazawszy komunikatu ani razu.
 Dlatego przebieg równoległy sonduje aplikację **na kontrolerze**, zanim wystartuje
 pierwszy worker. Gdybyś kiedyś zobaczył tu kod 3 zamiast 4 — sonda wróciła do
-fixture'y i faza 2 z sekcji 3 znowu jest niezabezpieczona.
+fixture'a i faza 2 z sekcji 3 znowu jest niezabezpieczona.
 
 ---
 
@@ -370,26 +370,26 @@ $env:FW_USE_BROWSER_PROFILE = 'true'
 **A2. Zaloguj się RAZ, ręcznie**
 
 ```powershell
-python check_session.py --headed --pause
+python check_session.py --env=shopmock_v2 --headed --pause
 ```
 
 Otworzy się okno na katalogu. Zaloguj się (`customer@shopmock.io` / `Pass123!`)
-i koniecznie zaznacz **„Remember me"**, potem Enter w konsoli.
+i koniecznie zaznacz **„Remember me”**, potem Enter w konsoli.
 
-> **To nie jest kosmetyka.** ShopMock bez „Remember me" wystawia ciasteczko sesyjne, które ginie
+> **To nie jest kosmetyka.** ShopMock bez „Remember me” wystawia ciasteczko sesyjne, które ginie
 > razem z procesem przeglądarki — profil go nie przechowa i uznasz, że mechanizm nie działa.
-> Z „Remember me" Flask-Login wystawia trwały `remember_token` i wtedy profil ma co zachować.
+> Z „Remember me” Flask-Login wystawia trwały `remember_token` i wtedy profil ma co zachować.
 
 **A3. Dowód — nowy proces, żadnego logowania**
 
 ```powershell
-python check_session.py
+python check_session.py --env=shopmock_v2
 ```
 
 **Oczekiwane:**
 
 ```text
-browser profile    : ...\.browser-profile
+browser profile    : ...\.browser-profile-shopmock_v2
 SIGNED IN as: John Doe
 ```
 
@@ -397,7 +397,7 @@ SIGNED IN as: John Doe
 
 ```powershell
 Remove-Item Env:\FW_USE_BROWSER_PROFILE
-python check_session.py
+python check_session.py --env=shopmock_v2
 ```
 
 **Oczekiwane:** `ANONYMOUS` — czyli to naprawdę profil niesie sesję, a nie coś innego.
@@ -418,19 +418,22 @@ pytest -m "not destructive" -n 2 --env=shopmock_v2
 Get-ChildItem -Directory .browser-profile*
 ```
 
-**Oczekiwane:** `.browser-profile-gw0` i `.browser-profile-gw1` obok bazowego.
+**Oczekiwane:** `.browser-profile-shopmock_v2-gw0` i `.browser-profile-shopmock_v2-gw1` obok `.browser-profile-shopmock_v2` (profil ma w nazwie środowisko z `--env`, a pod xdist dodatkowo workera).
 
 ```powershell
 Remove-Item Env:\FW_USE_BROWSER_PROFILE
 ```
 
-> Sufiks separuje workerów **jednego** przebiegu. Dwa niezależne przebiegi na tej samej maszynie
-> (IDE + terminal) trafią na ten sam katalog — rozdziel je przez `FW_USER_DATA_DIR`.
+> Sufiks środowiska rozdziela przebiegi na **różnych** `--env` (v1 i v2 mogą iść naraz), a sufiks
+> workera — workerów jednego przebiegu. Dwa niezależne przebiegi na **tym samym** `--env`
+> (IDE + terminal) nadal trafią na ten sam katalog — rozdziel je przez `FW_USER_DATA_DIR`.
+> Profil to jednak nie wszystko: oba przebiegi piszą do tej samej bazy mocka, więc ich testy
+> `destructive` i tak by się ścigały. Jedna wersja aplikacji — jeden przebieg naraz.
 
 > Przy trwałym profilu Chromium framework **kasuje pliki sesji** (`Current Session`,
-> `Current Tabs`, `Sessions\`) i dopisuje preferencje wyciszające bąbelki „Zapisać hasło?".
+> `Current Tabs`, `Sessions\`) i dopisuje preferencje wyciszające bąbelki „Zapisać hasło?”.
 > Ciasteczka, Local Storage i zapamiętany wybór certyfikatu zostają nietknięte — dlatego
-> zalogowanie przeżywa, a okno „Przywrócić karty?" nie przechwytuje kliknięć.
+> sesja przeżywa, a okno „Przywrócić karty?” nie przechwytuje kliknięć.
 
 ### FLOW B — wstrzykiwanie sesji
 
@@ -439,10 +442,10 @@ Remove-Item Env:\FW_USE_BROWSER_PROFILE
 Najprościej tą samą sondą (profil musi być wyłączony):
 
 ```powershell
-python check_session.py --headed --pause
+python check_session.py --env=shopmock_v2 --headed --pause
 ```
 
-Zaloguj się — tu „Remember me" nie jest potrzebne, bo `storage_state` eksportuje się z żywego
+Zaloguj się — tu „Remember me” nie jest potrzebne, bo `storage_state` eksportuje się z żywego
 kontekstu i zabiera też ciasteczka sesyjne. Enter → powstaje `auth.json`.
 
 Wariant przez narzędzie Playwrighta, jeśli wolisz:
@@ -455,7 +458,7 @@ python -m playwright codegen http://localhost:5002/login --save-storage=auth.jso
 
 ```powershell
 $env:FW_USE_STORAGE_STATE = 'true'
-python check_session.py
+python check_session.py --env=shopmock_v2
 ```
 
 **Oczekiwane:**
@@ -477,26 +480,22 @@ pytest -m smoke --env=shopmock_v2
 
 ```powershell
 Remove-Item Env:\FW_USE_STORAGE_STATE
-python check_session.py
+python check_session.py --env=shopmock_v2
 ```
 
 **Oczekiwane:** `ANONYMOUS`.
 
-### FLOW C — wzorzec produkcyjny (profil → eksport → równolegle)
+### FLOW C — wzorzec produkcyjny (sesja przechwycona raz → równolegle)
 
-Odpowiedź na „chcę SSO, ale też `-n auto`". Profilu nie da się dzielić między workerami,
-wyeksportowanej sesji tak:
+Odpowiedź na „chcę SSO, ale też `-n auto`”. Profilu nie da się dzielić między workerami,
+przechwyconej sesji tak. Framework nie ma eksportu sesji **z profilu**: `--pause` zapisuje
+`auth.json` tylko przy wyłączonym profilu, z kontekstu, w którym właśnie się zalogowałeś.
 
 ```powershell
-# Faza 1 — logowanie RAZ, w profilu
-$env:FW_USE_BROWSER_PROFILE = 'true'
-python check_session.py --headed --pause      # zaloguj się, Enter
+# Faza 1 — przechwyć sesję RAZ (profil wyłączony), jak w B1
+python check_session.py --env=shopmock_v2 --headed --pause      # zaloguj się, Enter -> auth.json
 
-# Eksport z profilu do pliku sesji
-Remove-Item Env:\FW_USE_BROWSER_PROFILE
-python check_session.py --headed --pause      # Enter -> auth.json
-
-# Faza 2 — równolegle, zero logowań, zero konfliktów o profil
+# Faza 2 — równolegle, bez konfliktów o profil
 $env:FW_USE_STORAGE_STATE = 'true'
 pytest -m "not destructive" -n auto --env=shopmock_v2
 Remove-Item Env:\FW_USE_STORAGE_STATE
@@ -511,17 +510,18 @@ Remove-Item Env:\FW_USE_STORAGE_STATE
   Przy włączonym profilu
   `storage_state` jest pomijany — framework wypisuje o tym ostrzeżenie zamiast udawać,
   że zadziałał.
-- Na realnym SUT z SSO dochodzi kanał przeglądarki, bo tylko markowa przeglądarka czyta
-  magazyn certyfikatów systemu:
+- Na realnym SUT z SSO liczy się kanał przeglądarki, bo tylko markowa przeglądarka czyta
+  magazyn certyfikatów systemu — domyślny `FW_BROWSER_CHANNEL=chrome` już to zapewnia.
+  Dochodzi zwykle tylko zniesienie wymogu hasła, którego SSO nie ma:
 
   ```powershell
-  $env:FW_BROWSER_CHANNEL = 'chrome'
   $env:FW_REQUIRE_AUTHENTICATION_DATA = 'false'
   ```
 
-- Sonda przyjmuje `--url`, więc zadziała też przeciwko firmowej aplikacji:
+- Sonda bierze adres i wersję aplikacji z `config/environments.json` przez `--env` (domyślnie `shopmock_v1`), tak jak testy. Dla firmowej aplikacji dopisz jej wpis do tego pliku i podaj `--env`. `--url` nadpisuje tylko adres: wersja i katalog profilu (`.browser-profile-<env>`) dalej pochodzą z `--env`, więc z włączonym profilem sesja innej aplikacji trafiłaby do profilu ShopMocka:
 
   ```powershell
+  python check_session.py --env=shopmock_v2
   python check_session.py --url https://app.example.com --headed
   ```
 
@@ -541,12 +541,13 @@ pierwszego dnia, i żeby suita udowodniła, że nadal je łapie.
 Spodziewane wyniki, dopóki tam są:
 
 ```powershell
-pytest --env=shopmock_v1     # 33 passed, 1 failed
-pytest --env=shopmock_v2     # 67 passed, 1 failed
-pytest -m framework          # 546 passed, 1 skipped  (bez przeglądarki, nietknięte)
+pytest --env=shopmock_v1     # 34 passed, 1 failed
+pytest --env=shopmock_v2     # 68 passed, 1 failed
+pytest -m framework          # wszystkie passed, 1 skipped  (bez przeglądarki, nietknięte)
 ```
 
-Znajdziesz obie przez `grep -rn "_intentionally" pages/` — każda ma przy sobie komentarz
+Znajdziesz oba przez `Select-String -Path pages\*.py,pages\versions\v2\*.py -Pattern _intentionally`
+(albo `grep -rn "_intentionally" pages/`) — każdy ma przy sobie komentarz
 wyjaśniający. Usuwa się je jednolinijkowo: przywrócić `#order-total` i skasować `+ 1`.
 
 ### Dlaczego dwie, i dlaczego różne
@@ -564,15 +565,15 @@ Sięgnięcie po złą diagnozę to typowa strata czasu — dlatego są obie, a n
 
 ### Dwie dodatkowe lekcje
 
-**Kanarka v1 jest niewidoczna na v2.** `V2OrderConfirmationPage` nadpisuje `_order_total`
-poprawnym `[data-testid='order-total']`, więc `--env=shopmock_v2` jej nie odczuwa. Override
+**Kanarek v1 jest niewidoczny na v2.** `V2OrderConfirmationPage` nadpisuje `_order_total`
+poprawnym `[data-testid='order-total']`, więc `--env=shopmock_v2` go nie odczuwa. Override
 wersji **całkowicie maskuje** defekt w klasie bazowej — warto o tym wiedzieć, zanim ktoś
-uzna, że „na v2 działa, więc page object jest w porządku".
+uzna, że „na v2 działa, więc page object jest w porządku”.
 
-**Kanarka v2 jest niewidoczna dla asercji względnej.** `get_review_count` wołają dwa testy.
+**Kanarek v2 jest niewidoczny dla asercji względnej.** `get_review_count` wołają dwa testy.
 Ten z asercją bezwzględną (`== 2`) pada. Ten z asercją względną (`== count_before + 1`)
 czyta tę samą zawyżoną liczbę po obu stronach, błąd się skraca i test **zostaje zielony**,
 choć page object jest zepsuty. To konkretny argument za dokładnym licznikiem — i komentarz
-nad tamtą asercją dokładnie to mówi.
+przy `get_review_count` dokładnie to wyjaśnia.
 
 Pełny opis: [README — Seeded defects](README.md#seeded-defects-teaching-canaries).

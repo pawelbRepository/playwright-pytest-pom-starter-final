@@ -63,6 +63,7 @@ class TestV2Coupons:
         assert cart.flash.has_danger()
         assert CouponMessages.NOT_FOUND in cart.flash.get_danger_text()
 
+    @allure.testcase("SM-TC-006")
     @allure.story("Inactive coupon (EXPIRED) is rejected")
     @allure.severity(allure.severity_level.NORMAL)
     @pytest.mark.regression
@@ -75,6 +76,7 @@ class TestV2Coupons:
         assert cart.flash.has_danger()
         assert CouponMessages.INACTIVE in cart.flash.get_danger_text()
 
+    @allure.testcase("SM-TC-007")
     @allure.story("Applied coupon can be removed")
     @allure.severity(allure.severity_level.NORMAL)
     @pytest.mark.regression

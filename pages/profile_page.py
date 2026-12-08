@@ -10,6 +10,7 @@ from playwright.sync_api import Locator, Page, expect
 
 from core.base_page import BasePage
 from core.page_factory import PageFactory
+from infrastructure.action_logging import reader_step
 from pages.components.customer_navbar import CustomerNavbar
 from pages.components.flash_messages import FlashMessages
 
@@ -49,16 +50,20 @@ class ProfilePage(BasePage):
     def is_page_loaded(self) -> bool:
         return self._title.is_visible()
 
+    def wait_until_loaded(self) -> "ProfilePage":
+        expect(self._title).to_be_visible()
+        return self
+
     # ── Queries ──────────────────────────────────────────────
-    @allure.step("Get profile email (read-only field)")
+    @reader_step("Get profile email (read-only field)")
     def get_email_readonly(self) -> str:
         return self._email_readonly.input_value()
 
-    @allure.step("Get profile first name")
+    @reader_step("Get profile first name")
     def get_first_name_value(self) -> str:
         return self._first_name.input_value()
 
-    @allure.step("Get profile last name")
+    @reader_step("Get profile last name")
     def get_last_name_value(self) -> str:
         return self._last_name.input_value()
 

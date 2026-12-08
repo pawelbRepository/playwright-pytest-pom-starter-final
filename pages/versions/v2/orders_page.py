@@ -37,6 +37,10 @@ class V2OrdersPage(OrdersPage):
     def _empty(self) -> Locator:
         return self.page.locator("[data-testid='orders-empty']")
 
+    @property
+    def _export_csv_button(self) -> Locator:
+        return self.page.locator("[data-testid='orders-export-csv']")
+
     # ── v2 row markup uses data-testid ───────────────────────
     @property
     def _row_by_number_xpath(self) -> str:

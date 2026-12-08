@@ -14,18 +14,22 @@ paths, all of which need POSIX equivalents.
 ### 1.1 Install
 
 Requires **Python 3.13+**. Install the framework and its test dependencies
-(Playwright, pytest, pytest-playwright, pydantic-settings, allure-pytest,
-pytest-html, pytest-rerunfailures, pytest-xdist) from the repo root, then install
-the browser binaries:
+(`[project].dependencies` in `pyproject.toml`, plus the `dev` extra with
+`pyflakes` for the pre-commit script) and the mock app's Flask stack from the
+repo root, then install the browser binaries:
 
 ```powershell
-pip install -e .
+pip install -e ".[dev]"
+pip install -r mock_app\requirements.txt
 playwright install chromium
 # The framework launches REAL Chrome by default (FW_BROWSER_CHANNEL=chrome).
 # Already have Chrome?  Nothing to do.  If not, either install it —
 #        python -m playwright install chrome     # NOTE: system-wide install
 # — or stay on the bundled engine, which needs no system install:
 #        $env:FW_BROWSER_CHANNEL = 'chromium'
+# Firefox / WebKit runs (--browser firefox) need their own builds, per
+# Playwright version — "Executable doesn't exist" means they are missing:
+#        python -m playwright install firefox webkit
 
 # Got SELF_SIGNED_CERT_IN_CHAIN / "unable to get local issuer certificate"?
 # Corporate TLS proxy — run these three instead (see the note below):
@@ -43,8 +47,9 @@ playwright install chromium
 > `$env:NODE_EXTRA_CA_CERTS = 'C:\path\to\corp-root.crt'`: it *adds* trust rather
 > than removing it.
 
-> `pytest-playwright` supplies the `page` fixture and the `--headed` / `--tracing`
-> / `--video` / `--screenshot` / `--slowmo` CLI flags used throughout this guide;
+> `pytest-playwright` supplies the browser fixtures (which `tests/conftest.py`
+> wraps as `context` / `page`) and the `--headed` / `--tracing` / `--video` /
+> `--screenshot` / `--slowmo` CLI flags used throughout this guide;
 > `pip install -e .` pulls it in automatically.
 
 The mock app (a Flask e-commerce SUT) ships separately under `mock_app/`; see
@@ -93,8 +98,10 @@ reads no environment, so the browser-free suite still runs on a fresh clone.)
 
 ### 1.4 Export the test credentials
 
-The seeded passwords are **not** stored in the repo — the template ships
-password **sentinels**, overwritten at runtime from these environment variables:
+The passwords are **not** stored in `config/environments.json` — that template
+ships password **sentinels**, overwritten at runtime from these environment
+variables (export them, or put them in the repo-root `.env` copied from
+`.env.example`; an export still wins):
 
 ```powershell
 $env:TEST_PASSWORD = 'Pass123!'        # customer@shopmock.io
@@ -119,7 +126,8 @@ credential gate, so they need neither credentials nor this flag.)
 >
 > It fires on the *outcome*, not on the cause, so a forced incoherent selection
 > (`-m v2 --env shopmock_v1`, where the `v2_env` gate skips every item) is caught
-> too.  `--collect-only` is exempt, and an empty selection keeps pytest's own
+> too.  Listing-only invocations (`--collect-only`, `--setup-only`,
+> `--setup-plan`, `--fixtures`, `--fixtures-per-test`) are exempt, and an empty selection keeps pytest's own
 > exit **5**.  Still give every CI step its own `env:` block and check the secret
 > *before* pytest — the guard is a net, not a substitute — see
 > [CI hints](README.md#ci-hints).
@@ -154,6 +162,24 @@ Note what a plain `pytest` already does before you reach for extra flags
 - **Retains trace, video, and screenshot on FAILURE only** —
   `--tracing=retain-on-failure`, `--video=retain-on-failure`,
   `--screenshot=only-on-failure`.
+- **Writes the verdicts into `test.log`**, next to the action trail that led to
+  them: an `ASSERT OK <nodeid> (line N): <expression>  =>  <values>` line for
+  every passing `assert` in an e2e test or a conftest fixture
+  (`enable_assertion_pass_hook` + `verbosity_assertions = 2` in `pytest.ini`;
+  browser-free `framework` tests are skipped, their asserts check the
+  framework's own output), and a
+  `FAILED <nodeid> (<phase>, attempt N):` block for every failure. A green run
+  therefore records WHAT it compared — the values a later failure is diffed
+  against. Two consequences: never `assert` on a secret (the passing line would
+  log it), and after toggling the hook delete the `__pycache__` folders, or the
+  cached rewritten test modules keep it silent.
+- **Prints the full assertion message** in the "short test summary info" —
+  `-vv`, because below verbosity 2 pytest cuts that line to the terminal width.
+- **Times every persistent-context teardown** — one
+  `Context teardown: trace …s, tabs …s, context …s, video …s` line per test
+  (`FW_USE_BROWSER_PROFILE` only), so a slow close names its own phase instead
+  of reading as silence before the next browser starts. A close that failed
+  reads `close failed …s` in place of `context …s`, next to its warning.
 
 To also capture artifacts for **passing** tests, override on the CLI:
 
@@ -162,7 +188,11 @@ pytest --tracing on --video on --screenshot on
 ```
 
 Turning video on for a whole suite is the expensive option — measured at 1.5-2 MB
-per short test with trace and video together, and more for long ones. Video is
+per short test with trace and video together, and more for long ones. A single
+test can opt out with `@pytest.mark.no_video`, whatever `--video` says, on both
+context paths: meant for a long test whose browser shows nothing worth watching,
+because a recording is encoded when its page closes and the frames of a page
+that sat unchanged for minutes are paid for again at teardown. Video is
 often the faster read though: a glance answers "what did it do", where a trace is
 an investigation.
 
@@ -204,9 +234,10 @@ pytest --env shopmock_v2
 
 That switch reads `APP_VERSION` from your `config/environments.json` entry and
 compares it exactly against `"1.0"` / `"2.0"`. A near-miss (`"2"`, `"v2"`, a
-trailing space) leaves deselection OFF and the version-specific tests are then
-skipped one by one instead — a green run that exercised fewer scenarios than it
-appears to. You get a `UserWarning` at collection naming the bad value, so watch
+trailing space) leaves deselection OFF: the version-specific tests stay selected
+and then ERROR at setup, because the `settings` fixture hands the same value to
+`Settings(app_version=…)`, which rejects it. You get a `UserWarning` at
+collection naming the bad value before that cascade, so watch
 for it after editing that file.
 
 ### 3.2 Run a subset
@@ -223,12 +254,21 @@ pytest tests/e2e/test_checkout.py::TestCheckout::test_customer_can_complete_chec
 
 # by keyword substring (coupons are v2-only, so name the env)
 pytest -k "coupon and not invalid" --env shopmock_v2
+
+# flake hunting: the same selection three times, round by round
+pytest tests/e2e/test_checkout.py --count=3 --repeat-scope=session --reruns=0
 ```
+
+`--count` / `--repeat-scope` come from `pytest-repeat` (in `requirements.txt`):
+`--repeat-scope=session` repeats the whole selection round by round, the
+default `function` runs each test N times back to back. `--reruns=0` keeps a
+flaky pass from hiding behind the configured retry.
 
 ### 3.3 Select by marker
 
 Registered markers: `smoke`, `regression`, `e2e`, `framework`, `v2`, `v1_only`,
-`destructive`, `parallel_safe`.
+`destructive`, `parallel_safe`, `no_video` (that last one selects nothing useful
+— it switches recording off for one test, see [§2](#2-default-capture-behavior)).
 
 ```powershell
 pytest -m smoke
@@ -284,7 +324,7 @@ Tests marked `@pytest.mark.parallel_safe` mutate only unique entities
 under `-n auto` even though their names look destructive.
 
 > **Guard against a naive `-n`.** If you run a bare `pytest -n auto` (or any
-> `-n`) with destructive tests still in the selection, collection emits a loud
+> `-n` of 2 or more) with destructive tests still in the selection, collection emits a loud
 > `UserWarning` naming how many `@destructive` tests would race and pointing back
 > to this two-phase workflow. A mistyped parallel run therefore fails *with an
 > explanation* instead of surfacing as unexplained flaky asserts. The warning is
@@ -297,7 +337,7 @@ under `-n auto` even though their names look destructive.
 ### 3.6 xdist and grouped reports
 
 `-n auto` spreads tests across worker processes. All artifacts of a single run
-land in one folder (`reports/run_<timestamp>/`) — which matters most under xdist,
+land in one folder (`reports/run_<timestamp>_<env>/`) — which matters most under xdist,
 where the controller's HTML report and the workers' allure results have to stay
 together. To get the flat `reports/<artifact>_<timestamp>` layout instead:
 
@@ -359,7 +399,8 @@ Properties worth knowing:
   `env_config` session fixture, which browser tests request and `-m framework`
   never does. Under `-n` it runs earlier, in `pytest_sessionstart` on the
   controller — before any fixture exists — so that path re-states the exemption
-  explicitly: it skips the probe for a worker, for `--collect-only`, for a
+  explicitly: it skips the probe for a worker, for a listing-only run
+  (`--collect-only`, `--setup-plan`, `--fixtures`, `--fixtures-per-test`), for a
   serial run, and for a browser-free selection — `-m framework`, or a path
   into `tests/unit/` or a `tests/test_*.py` guard, the same opt-in rule §3.3
   describes. Either way the browser-free suite still runs with no app at all.
@@ -402,7 +443,8 @@ compose with the profile; a captured session does not.
 > **Untouched:** cookies, `Default/Network`, Local Storage and the remembered
 > client-certificate choice — i.e. everything the profile exists for. Still, do
 > not point `FW_USER_DATA_DIR` at your personal everyday Chrome profile; give
-> the framework its own (the default `.browser-profile` under the repo root).
+> the framework its own (the default `.browser-profile` under the repo root,
+> which every run suffixes with its environment: `.browser-profile-shopmock_v1`).
 
 ```powershell
 # A. Persistent profile — sign in ONCE, later runs start authenticated
@@ -413,7 +455,7 @@ $env:FW_USER_DATA_DIR = '.browser-profile'  # optional; this is the default
 # B. Client certificate handed to Playwright (CI / headless / container)
 $env:FW_USE_CLIENT_CERT = 'true'
 $env:FW_CLIENT_CERT_ORIGIN = 'https://sso.example.com'
-$env:FW_CLIENT_CERT_PFX = 'certs/user.pfx'
+$env:FW_CLIENT_CERT_PFX = 'C:\certs\user.pfx'   # passed to Playwright as-is: a relative path resolves against the current directory
 $env:FW_CLIENT_CERT_PASSPHRASE = '<passphrase>'
 
 # C. Reuse a captured session
@@ -431,30 +473,40 @@ framework's own `Settings` and page objects and *only reports* who the browser
 thinks you are, so what it proves is what the tests would get:
 
 ```powershell
-python check_session.py                      # anonymous baseline
+python check_session.py                      # anonymous baseline (--env=shopmock_v1)
 $env:FW_USE_BROWSER_PROFILE = 'true'
 python check_session.py                      # ...persistent profile
+python check_session.py --env=shopmock_v2    # the v2 app, with the v2 page objects
 ```
 
 ```
+  environment        : shopmock_v1 (version 1.0) at http://localhost:5001
   channel            : chrome
-  browser profile    : C:\...\.browser-profile
+  browser profile    : C:\...\.browser-profile-shopmock_v1
   storage_state      : off
   client certificate : off
   ── verdict ─────────────────────────────
   SIGNED IN as: John Doe
 ```
 
+The address and the app version come from `config/environments.json` through
+`--env`, exactly as for a test run, and the profile it opens is the one that
+environment's runs use (`.browser-profile-<env>`). An `--env` that is not in the
+file is a usage error (exit 2), not a probe of some default address.
+
 It exits **0** when signed in, **1** when anonymous, and **2** when the SUT
 *answered* with a 4xx/5xx status (a route that moved, a `--url` pointing at the
 wrong path) — so a scripted caller stops reading a 404 page as a confident
-anonymous verdict. Two caveats before you branch on these: an **unreachable**
-SUT (nothing listening, wrong port) is not 2 — `page.goto` raises out of
-`main()` and Python exits **1**, the same code as the anonymous verdict; and
-argparse also exits **2** on a usage error, so a mistyped flag is
-indistinguishable from an HTTP error by code alone (the printed line tells them
-apart). `--headed` shows the window, `--url` points it at another SUT
-(`python check_session.py --url https://app.example.com --headed`), and
+anonymous verdict, and **3** when the catalog did not load at all (nothing
+listening, wrong port, a timeout, a TLS or certificate failure) — one
+`UNREACHABLE — …` line naming the cause instead of a traceback. One
+caveat before you branch on these: argparse also exits **2** on a usage error,
+so a mistyped flag is indistinguishable from an HTTP error by code alone (the
+printed line tells them apart). `--headed` shows the window, `--url` overrides just the address of the
+selected environment (`python check_session.py --url https://app.example.com
+--headed`; the version and the profile directory `.browser-profile-<env>` still
+come from `--env`, so for a different app add its entry to `environments.json`
+instead of borrowing a ShopMock one), and
 `--pause` keeps the browser open so you can sign in by hand — with the profile
 OFF, that same flag then exports the live session to `FW_STORAGE_STATE`, which
 is the shortest route to mechanism C's `auth.json`.
@@ -485,7 +537,7 @@ Then verify the profile actually carries a session, and that the second run does
 not ask again:
 
 ```powershell
-Get-ChildItem .browser-profile\Default\Network\Cookies   # exists and is non-empty
+Get-ChildItem .browser-profile-shopmock_v1\Default\Network\Cookies   # exists and is non-empty (under -n: ...-shopmock_v1-gwN)
 pytest -m smoke --headed -x                              # should start signed in
 ```
 
@@ -497,9 +549,11 @@ $env:FW_USE_BROWSER_PROFILE = 'false'; pytest -m smoke --headed -x
 Remove-Item Env:\FW_USE_BROWSER_PROFILE
 ```
 
-**Parallel runs.** A profile directory admits one browser instance, so under
-`-n` each worker gets its own (`.browser-profile-gw0`, `-gw1`, …) — which means
-**N workers ask for N interactive logins the first time**. To sign in once and
+**Parallel runs.** A profile directory admits one browser instance, so each
+environment gets its own (`.browser-profile-shopmock_v1`, so a v1 and a v2 run
+can go at the same time) and under `-n` each worker its own suffix on top
+(`.browser-profile-shopmock_v1-gw0`, `-gw1`, …) — which means **N workers ask
+for N interactive logins the first time**. To sign in once and
 fan that session out, combine the two-phase workflow of
 [§3.5](#35-parallel--destructive-the-two-phase-workflow) with mechanism C:
 
@@ -560,6 +614,81 @@ browser selects the certificate silently. Verify at `chrome://policy` →
 **Never commit a profile directory.** It is thousands of binary files and a live
 authenticated session; `.gitignore` already excludes `.browser-profile*/`.
 
+**If the application ends a session after a fixed time**, whatever the activity,
+a long run on one profile eventually lands a test on the sign-in page in the
+middle of a step — and the report reads like a broken feature, not an expired
+session. ShopMock signs in per test, so it never meets this. For such a SUT,
+have the entry workflow remember in the process when each profile signed in
+during the run, and sign in again before a test that would start too close to
+the limit, by deleting only the application's own session cookie: the SSO
+cookies stay and sign the browser back in without a prompt. Record the cookie
+name and the limit as constants with the date they were measured — they are
+facts about the SUT, not knobs. Under `-n` each worker has its own profile, so
+per-process memory is the right scope.
+
+### 3.9 `PermissionError [WinError 5]` from the pytest temp root
+
+Symptom, in any of three shapes: tests taking `tmp_path` error in SETUP; a
+collection error names a path under `.pytest-tmp`; or every test passes and the
+run still exits 1 with a `PermissionError` traceback after the summary — pytest's
+end-of-session cleanup of its numbered directories. The code under test is fine
+in all three.
+
+The temp root is `.pytest-tmp/` in the repo, set by `tests/conftest.py` through
+`PYTEST_DEBUG_TEMPROOT` — **not** the default under `%TEMP%`, whose
+`pytest-of-<user>` an ordinary account may be unable to repair or delete. pytest
+builds `pytest-of-<your login>/pytest-<n>/` inside it; the names are pytest's,
+not ours. A `PYTEST_DEBUG_TEMPROOT` you exported yourself wins (the conftest
+only sets a default; an empty one counts as unset), and `--basetemp` overrides
+both. Under xdist only the
+controller uses the root; the workers get directories inside the controller's.
+
+Two different causes end in the same WinError 5:
+
+**A scanner holding a handle** on the directory pytest wipes at session start.
+Recovery: exclude the path from the scanner, or point one run elsewhere with
+`pytest --basetemp=<a path the scanner ignores>`. Do not add `--basetemp` to
+`pytest.ini`, and do not rotate the root name per run — a rotation only moves
+the problem to the next name.
+
+**An entry created under a higher-privileged token** — an elevated IDE or
+terminal, or endpoint protection acting as SYSTEM. pytest creates every
+directory there with `mkdir(mode=0o700)`, which on Windows writes an explicit
+DACL granting SYSTEM, Administrators and OWNER RIGHTS and nothing else, so
+access depends entirely on being the owner. A standard account then cannot read,
+replace *or* delete that entry: `rmdir`, `icacls` and `takeown` all answer
+WinError 5. pytest neither warns nor recovers — `_force_symlink` swallows the
+`unlink` it could not perform, so a poisoned `pytest-current` survives every
+later run, and the ownership check that would name the problem out loud is
+skipped on Windows, where `get_user_id()` returns `None`.
+
+`tests/conftest.py` repairs this at import: it probes `pytest-of-<user>` and,
+when an entry cannot be `stat`ed, renames the whole directory to
+`pytest-of-<user>.unreadable-<timestamp>` and warns. Renaming the parent is the
+one repair a standard account can perform — it rewrites an entry in a directory
+you own and never opens the children, which is why deleting them fails and this
+succeeds. pytest then recreates a clean root. The quarantined copy still needs
+an administrator (`takeown` + `rd`) to disappear; it is gitignored and costs
+only disk. If the rename itself fails you get a warning naming the `--basetemp`
+escape hatch instead of a crash. The repair runs once per run: in a plain run by
+its only process, under `-n` by the controller before any worker starts — never
+in a worker, because renaming the root there would pull the directories of the
+controller and the other workers away mid-run (`PYTEST_XDIST_WORKER` tells them
+apart). Two INDEPENDENT runs started at the same time (v1 and v2, say) share the
+root, so if the second one finds a poisoned entry it tries to rename the folder
+the first is using — Windows usually refuses while files are open, and you get
+that same warning.
+
+So: **do not run pytest from an elevated shell in this repo.** That is what
+plants the entry nobody can clean up. The same cause reaches `.pytest_cache/`,
+which pytest creates at the repo root: there it shows up as a
+`PytestCacheWarning: could not create cache path … Access is denied`, and the
+run still passes, only without `--lf` / `--ff`. No repair runs for it; an
+administrator deletes the folder, or `-p no:cacheprovider` silences it.
+`tests/unit/test_pytest_temp_root_quarantine_units.py` pins the repair,
+including that it targets pytest's `get_user()` name rather than one hard-coded
+login.
+
 ---
 
 ## 4. Viewing the reports
@@ -567,11 +696,16 @@ authenticated session; `.gitignore` already excludes `.browser-profile*/`.
 Artifacts are written under `reports/`. The exact layout depends on
 `FW_REPORT_PER_RUN_DIR`:
 
-- **Grouped (default):** everything under `reports/run_<ts>/` — `allure/`,
-  `report.html`, `test.log`, `playwright/`.
+- **Grouped (default):** everything under `reports/run_<ts>_<env>/` —
+  `allure/`, `report.html`, `test.log`, `playwright/`. The environment suffix
+  (`run_2026-11-23_14-22-45_shopmock_v2`) says which environment a report
+  describes and keeps two environments started in the same second apart.
 - **Flat (`FW_REPORT_PER_RUN_DIR=false`):** `reports/allure_<ts>/`,
   `reports/report_<ts>.html`, `reports/test_<ts>.log`, and Playwright
-  traces/videos under `reports/playwright/`.
+  traces/videos under `reports/playwright/`. These names carry no
+  environment — they are the fixed shape CI globs address — so two
+  environments started in the same second share them; run them one after
+  the other, or keep the grouped layout.
 
 > **`reports/` is never pruned — that is deliberate, but budget for it.** Every
 > invocation that can produce an artefact gets its own folder, and nothing ever
@@ -589,7 +723,7 @@ Artifacts are written under `reports/`. The exact layout depends on
 >
 > ```powershell
 > # keep the 20 most recent runs, delete the rest
-> Get-ChildItem reports -Directory | Sort-Object Name -Descending |
+> Get-ChildItem reports -Directory -Filter 'run_*' | Sort-Object Name -Descending |
 >   Select-Object -Skip 20 | Remove-Item -Recurse -Force
 > ```
 >
@@ -599,7 +733,7 @@ Artifacts are written under `reports/`. The exact layout depends on
 
 ```powershell
 # grouped layout (default)
-allure serve reports/run_<ts>/allure
+allure serve reports/run_<ts>_<env>/allure
 
 # flat layout
 allure serve reports/allure_<ts>
@@ -611,18 +745,73 @@ allure serve reports/allure_<ts>
 > `allure-pytest` pip package (which only *writes* the results). If you'd rather
 > not install it, use the self-contained HTML report (§4.3).
 
+A test that automates a manual case (`@allure.testcase("SM-TC-NNN")`) shows a
+link to that case under **Links**. `tests/conftest.py` points it at
+`test-cases/SM-TC-NNN.md` on the repository's `main` branch
+(`_TEST_CASE_LINK_PATTERN`), so a case that exists only on an unmerged branch
+links to a missing page until the merge. For another tracker, pass your own
+pattern — `--allure-link-pattern=tms:https://tracker/{}` on the command line
+wins. It is not in `pytest.ini`'s `addopts` on purpose: an option of a plugin
+there breaks every run with that plugin disabled (`-p no:allure_pytest`).
+
 ### 4.2 Playwright trace
 
 Open a retained trace zip (from a failed test, or from any test when you ran with
 `--tracing on`) in the Playwright trace viewer:
 
 ```powershell
-python -m playwright show-trace reports/run_<ts>/playwright/<test-dir>/trace.zip
+python -m playwright show-trace reports/run_<ts>_<env>/playwright/<test-dir>/trace.zip
 ```
 
 (Flat layout: `reports/playwright/<test-dir>/trace.zip`.)
 
 ### 4.3 HTML report
 
-Open the self-contained `run_<ts>/report.html` (flat layout:
+Open the self-contained `run_<ts>_<env>/report.html` (flat layout:
 `report_<ts>.html`) directly in a browser.
+
+The Duration column and the "N tests ran in …" line read like a stopwatch —
+`12.34s`, `1min 05s`, `1h 02min 03s` — instead of pytest-html's raw seconds
+(`tests/conftest.py`, "Human-readable durations in the HTML report"). The
+rewrite is tied to pytest-html 3.2.0's own wording and cell order: an
+unrecognised summary line is left as the plugin wrote it, and
+`tests/unit/test_html_duration_units.py` reads the INSTALLED plugin's source,
+so a version that rewords the line or moves the Duration cell fails
+`pytest -m framework` instead of quietly bringing raw seconds back. Both hooks
+are optional, so a run with `-p no:html` simply has no HTML report.
+
+### 4.4 Downloaded files
+
+A file the SUT hands a test (today the customer's orders CSV,
+`OrdersPage.export_csv`) is filed under `downloads/<env>/` in the repo —
+`downloads/shopmock_v1/orders.csv` — not in your personal Downloads folder. It
+is kept per environment, not per run: the next run of the same environment
+replaces a file of the same name. If that file is locked (still open in Excel)
+the copy goes to a unique name beside it — `orders_<timestamp>.csv` — with a
+warning in the log; saving a copy for a human never fails a test. `downloads/`
+is gitignored and never pruned; delete it whenever you like.
+
+The **browser itself never writes the file**: `FW_ACCEPT_DOWNLOADS` is off by
+default, the opposite of Playwright's own default. On a managed corporate
+Windows machine, letting Chrome write a download killed the whole browser about
+half the time and left GUID `.tmp` files in the user's Downloads folder. With
+downloads denied the `download` event still fires and still carries the URL, so
+`BasePage._download_via` reads the content itself: an http(s) URL is fetched
+again over the browser context's own session (same cookies, so an
+authenticated export works), a `blob:` URL is read by the page, a `data:` URL is
+decoded locally — and `keep_downloaded_text` / `keep_downloaded_bytes` save it
+under its real name. A page-object method then returns DATA (the parsed rows),
+never a Playwright `Download`.
+
+The http(s) fetch is a GET replay, and that is its limit: an export the SUT
+produces only for a POST, a one-time link the browser's own request already
+used up, or a `blob:` URL the app revokes right after the click cannot be read
+that way (the last one fails with an error saying so). For such a SUT turn on
+`FW_ACCEPT_DOWNLOADS=true`: `_download_via` then reads the browser's own copy,
+which the browser writes into the same `downloads/<env>/` folder under a GUID
+name. That copy does not outlive the run — Playwright deletes it when the
+browser context closes — so the file you find in `downloads/<env>/` afterwards
+is always the one a page object saved with `keep_downloaded_text` /
+`keep_downloaded_bytes`. A persistent profile is also seeded so Chrome never
+opens its own "Save as" dialog for a download it handles itself, which
+Playwright could not dismiss.

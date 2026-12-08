@@ -64,6 +64,22 @@ class Settings(BaseSettings):
     # multi-step checkout, categories/coupons/reviews/wishlist) via ``APP_VERSION``.
     app_version: AppVersion = AppVersion.V1
 
+    # Which ``config/environments.json`` entry this run targets.  Filled by the
+    # ``settings`` fixture from ``--env``, exactly like ``app_version`` is
+    # filled from that entry — not a knob: an exported ``FW_ENV_NAME`` is
+    # refused by ``assert_known_env_vars`` (``RUN_FILLED_FIELDS``).
+    #
+    # It names the directories a run OWNS: the persistent profile
+    # (``profile_dir()``), the download folder (``downloads_dir()``) and the
+    # per-run report folder (``tests/conftest.py::pytest_configure``).  Two
+    # environments are two sessions, two sets of downloaded files and two
+    # reports, so a v1 run and a v2 run can go at the same time instead of
+    # colliding on a profile directory that admits one browser.
+    #
+    # Empty — a bare ``Settings()`` outside a pytest session — keeps the
+    # unsuffixed names.
+    env_name: str = ""
+
     # ── Browser / Playwright ─────────────────────────────────
     # Playwright bundles three engines: Chromium, Firefox, WebKit. Tests pin the
     # Chromium ENGINE by default.
@@ -130,15 +146,46 @@ class Settings(BaseSettings):
     # REPO ROOT, never the current working directory — pytest can be started
     # from anywhere, and a relative dir would otherwise create a second,
     # unauthenticated profile that looks like "the session expired".
-    # Under pytest-xdist each worker gets its own suffixed directory
-    # (``.browser-profile-gw0`` …) because a profile dir admits ONE browser
-    # instance; see ``profile_dir()``.
+    # Each environment, and under pytest-xdist each worker, gets its own
+    # suffixed directory (``.browser-profile-shopmock_v1``,
+    # ``.browser-profile-shopmock_v1-gw0`` …) because a profile dir admits ONE
+    # browser instance; see ``profile_dir()``.
     user_data_dir: str = ".browser-profile"
 
     use_storage_state: bool = False
     # A Playwright storage_state JSON captured with
     # ``playwright codegen <url> --save-storage=auth.json``.
     storage_state: str = "auth.json"
+
+    # Where a page object keeps a file the SUT handed it (an export).  Relative
+    # paths resolve against the REPO ROOT for the same reason ``user_data_dir``
+    # does — pytest may be started from anywhere.  Deliberately NOT the
+    # machine's own Downloads folder: an exported file is a test artefact, so it
+    # belongs in the repo next to ``reports/``, where it can be inspected,
+    # diffed and deleted wholesale.  ``downloads_dir()`` adds the environment;
+    # the next run of that environment replaces a file of the same name.
+    download_dir: str = "downloads"
+
+    # Whether the BROWSER may write a downloaded file to disk at all.  OFF, and
+    # that is not a typo — it is the opposite of Playwright's own default.
+    #
+    # Measured on a managed corporate Windows machine (the sibling framework
+    # this starter feeds): letting Chrome write the file killed the whole
+    # browser process about half the time (every later call then reads
+    # ``TargetClosedError``), and the runs that survived left GUID ``.tmp``
+    # files in the user's private Downloads folder.  With downloads denied the
+    # ``download`` event STILL fires and still carries the URL, so a page
+    # object reads the content itself — over the browser context's own session
+    # for an http(s) URL, from the page for a ``blob:`` one, locally for a
+    # ``data:`` one — and files it under ``download_dir`` with a proper name
+    # (``BasePage.keep_downloaded_text``).  Nothing in this suite needs the
+    # browser's own copy, so denying it costs nothing.
+    #
+    # Turn it on only for a SUT whose file a GET replay cannot fetch (a POST
+    # export, a one-time link, a revoked ``blob:``): ``_download_via`` then
+    # reads the browser's own copy (``Download.path()``) instead, with the
+    # fragility described above.
+    accept_downloads: bool = False
 
     use_client_cert: bool = False
     # No defaults here on purpose — these are machine-specific paths, and a
@@ -149,7 +196,10 @@ class Settings(BaseSettings):
     client_cert_pfx: str = ""          # a PFX / PKCS#12 bundle (Windows-typical)
     client_cert_path: str = ""         # OR a PEM certificate (pair with the key below)
     client_cert_key_path: str = ""     # PEM private key (pairs with client_cert_path)
-    client_cert_passphrase: str = ""   # passphrase, if the bundle/key is encrypted
+    # Passphrase, if the bundle/key is encrypted.  Kept out of repr: a passing
+    # assert that touches get_settings() is logged with the whole model expanded
+    # (pytest_assertion_pass in tests/conftest.py).
+    client_cert_passphrase: str = Field(default="", repr=False)
 
     # ── Timeout tiers (SECONDS) ──────────────────────────────
     # Playwright internally tracks milliseconds; BasePage (``_ms``) and conftest
@@ -242,10 +292,11 @@ class Settings(BaseSettings):
     mask_personal_data: bool = False
     # Whether the read/query trail ALSO lands in the Allure report as steps
     # ("Visible? [x]" / "Count [rows]" / "Read text [cell]" — the readiness
-    # checks and predicates). The ``.log`` trail is unaffected: with
-    # ``FW_ALLURE_READ_STEPS=false`` reads keep logging at DEBUG but the report
-    # shows only real ACTIONS (Click/Fill/…) — a clean-signal report without
-    # losing the forensic text trail.
+    # checks and predicates) and the page objects' own ``get_*`` reader steps
+    # ("Get cart total" — ``@reader_step``). The ``.log`` trail is unaffected:
+    # with ``FW_ALLURE_READ_STEPS=false`` reads keep logging at DEBUG but the
+    # report shows only real ACTIONS (Click/Fill/…) — a clean-signal report
+    # without losing the forensic text trail.
     allure_read_steps: bool = True
     # Whether each ``expect(locator).<matcher>()`` ALSO becomes an Allure step
     # ("Expect [Owner.field] to be visible").  Playwright's matchers do NOT go
@@ -278,7 +329,7 @@ class Settings(BaseSettings):
     allure_results_dir: str = "reports/allure-results"
 
     # When True (the default) every artefact of one run lands in a single
-    # ``reports/run_<timestamp>/`` folder (``report.html`` / ``test.log`` /
+    # ``reports/run_<timestamp>_<env>/`` folder (``report.html`` / ``test.log`` /
     # ``allure/`` / ``playwright/``).  ``FW_REPORT_PER_RUN_DIR=false`` restores the
     # flat layout — timestamped files directly under ``reports/`` — for CI globs
     # or scripts that address artefacts by name (``reports/report_<ts>.html``).
@@ -300,9 +351,9 @@ class Settings(BaseSettings):
 
         **The empty value is DROPPED, not coerced to False.**  Dropping the key
         lets the field's declared default apply, which is the only reading that
-        is true for all 15 boolean knobs.  An earlier revision assigned ``False``
+        is true for all 16 boolean knobs.  An earlier revision assigned ``False``
         here on the reasoning that "not configured" equals "off, which is the
-        default anyway".  That holds for the 6 knobs defaulting to False and is
+        default anyway".  That holds for the 7 knobs defaulting to False and is
         exactly backwards for the 9 defaulting to True — ``ignore_https_errors``,
         ``log_actions``, ``log_locates``, ``log_locate_values``,
         ``allure_read_steps``, ``allure_assert_steps``,
@@ -367,13 +418,16 @@ class Settings(BaseSettings):
         CWD-relative profile would silently create a second, unauthenticated
         one.
 
-        *worker_id* (``PYTEST_XDIST_WORKER``: ``gw0``, ``gw1`` …) is appended as
-        a suffix, because a profile directory admits exactly ONE browser
-        instance — without this every xdist worker would collide on the same
-        directory.  Note the cost: N workers means N profiles, hence N
-        interactive logins the first time.  To sign in once and fan the session
-        out instead, export a ``storage_state`` from a serial run and enable
-        ``FW_USE_STORAGE_STATE`` for the parallel phase.
+        ``env_name`` and *worker_id* (``PYTEST_XDIST_WORKER``: ``gw0``, ``gw1``
+        …) are appended as suffixes, in that order
+        (``.browser-profile-shopmock_v2-gw0``), because a profile directory
+        admits exactly ONE browser instance.  Without the worker suffix every
+        xdist worker collides inside one run; without the environment suffix a
+        v1 run and a v2 run collide with each other, and they could not share a
+        profile anyway — each environment is its own session.  Note the cost: N
+        profiles means N interactive logins the first time.  To sign in once and
+        fan the session out instead, export a ``storage_state`` from a serial
+        run and enable ``FW_USE_STORAGE_STATE`` for the parallel phase.
 
         Fails fast when the gate is on but the directory is blank — same rule,
         same exception, same message shape as ``client_certificates()``.
@@ -394,9 +448,30 @@ class Settings(BaseSettings):
                 "root)"
             )
         profile = Path(self.user_data_dir.strip())
-        if worker_id:
-            profile = profile.with_name(f"{profile.name}-{worker_id}")
+        suffix = "-".join(part for part in (self.env_name.strip(), worker_id) if part)
+        if suffix:
+            profile = profile.with_name(f"{profile.name}-{suffix}")
         return profile if profile.is_absolute() else repo_root / profile
+
+    def downloads_dir(self, repo_root: "Path") -> "Path":
+        """Absolute directory for files the SUT hands the suite.
+
+        Same relative-path rule as :meth:`profile_dir`: resolved against
+        *repo_root*, never the current working directory.  No gate and no
+        fail-fast — unlike a profile or a certificate, nothing authenticates
+        through it, and a blank value simply means the default ``downloads``:
+        the gitignored folder, not a ``<repo>/<env>`` directory git would
+        then report as untracked.
+
+        ``env_name`` becomes a SUBDIRECTORY (``downloads/shopmock_v1``), not a
+        name suffix as it is for a profile: nothing locks this directory, so
+        the split is only about keeping one environment's files out of
+        another's, and ``downloads/`` stays the one parent to inspect or delete.
+        """
+        target = Path(self.download_dir.strip() or "downloads")
+        if self.env_name.strip():
+            target = target / self.env_name.strip()
+        return target if target.is_absolute() else repo_root / target
 
     def client_certificates(self) -> list[dict] | None:
         """Playwright ``client_certificates`` for the SSO origin, or ``None``.
@@ -523,6 +598,12 @@ def reset_settings() -> None:
     _instance = None
 
 
+#: Fields the RUN fills, never the environment: the ``settings`` fixture (and
+#: ``check_session.py``) overwrite them from a CLI option, so an exported
+#: ``FW_*`` for one would be overwritten without a word.  Refused instead.
+RUN_FILLED_FIELDS: dict[str, str] = {"env_name": "--env"}
+
+
 def assert_known_env_vars() -> None:
     """Fail fast on ``FW_*`` env vars that match no ``Settings`` field.
 
@@ -531,18 +612,27 @@ def assert_known_env_vars() -> None:
     guards only the init/programmatic surface), so a typo would otherwise run
     the whole suite on defaults with CI green.  Called once at conftest import.
     The sweep itself was adopted from a sibling framework that hit the same
-    silent-drop behaviour.
+    silent-drop behaviour.  A field in :data:`RUN_FILLED_FIELDS` is refused the
+    same way, with the option that does set it.
     """
-    known = {f"FW_{name.upper()}" for name in Settings.model_fields}
+    known = {
+        f"FW_{name.upper()}" for name in Settings.model_fields if name not in RUN_FILLED_FIELDS
+    }
+    run_filled = {f"FW_{name.upper()}": flag for name, flag in RUN_FILLED_FIELDS.items()}
     offenders = sorted(
         key for key in os.environ
         if key.upper().startswith("FW_") and key.upper() not in known
     )
     if offenders:
+        hints = [
+            f"{key} is filled from {run_filled[key.upper()]} on every run — pass that instead"
+            for key in offenders if key.upper() in run_filled
+        ]
         raise RuntimeError(
             "Unknown FW_* environment variable(s): "
             + ", ".join(offenders)
             + ". Every FW_ var must match a Settings field "
             "(config/settings.py) — pydantic would silently ignore these and "
             "the run would proceed on defaults. Fix the spelling or unset them."
+            + ("".join(f" {hint}." for hint in hints))
         )

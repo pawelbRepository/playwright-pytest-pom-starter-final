@@ -6,10 +6,10 @@ behaviour by message text instead of brittle DOM digging.
 """
 from __future__ import annotations
 
-import allure
 from playwright.sync_api import Locator
 
 from core.base_page import BasePage
+from infrastructure.action_logging import reader_step
 
 
 class FlashMessages(BasePage):
@@ -43,15 +43,15 @@ class FlashMessages(BasePage):
     def has_danger(self) -> bool:
         return self._danger.count() > 0
 
-    @allure.step("Get first flash message text")
+    @reader_step("Get first flash message text")
     def get_first_message_text(self) -> str:
         return self._any.first.inner_text().strip()
 
-    @allure.step("Get danger flash text")
+    @reader_step("Get danger flash text")
     def get_danger_text(self) -> str:
         return self._danger.first.inner_text().strip()
 
-    @allure.step("Get success flash text")
+    @reader_step("Get success flash text")
     def get_success_text(self) -> str:
         return self._success.first.inner_text().strip()
 

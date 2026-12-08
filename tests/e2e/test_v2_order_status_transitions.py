@@ -54,6 +54,7 @@ class TestV2OrderStatusTransitions:
             detail.transition_to(STATUS_SHIPPED)
             assert detail.get_status() == STATUS_SHIPPED
 
+    @allure.testcase("SM-TC-012")
     @allure.story("Admin transitions SHIPPED → DELIVERED → final")
     @allure.severity(allure.severity_level.NORMAL)
     @pytest.mark.regression
@@ -76,6 +77,7 @@ class TestV2OrderStatusTransitions:
             assert detail.is_status_final()
             assert not detail.has_transition_to(STATUS_SHIPPED)
 
+    @allure.testcase("SM-TC-013")
     @allure.story("PAID order can be cancelled (alternate branch)")
     @allure.severity(allure.severity_level.NORMAL)
     @pytest.mark.regression

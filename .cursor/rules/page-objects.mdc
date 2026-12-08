@@ -1,0 +1,85 @@
+---
+description: Page object conventions — construction, locators, navigation, readiness, timeouts, v2 overrides
+globs: pages/**/*.py,workflows/**/*.py,core/**/*.py
+alwaysApply: false
+---
+
+# Page objects
+
+Read `05-layer-contract` first: no `assert` here, and no public method that
+takes or returns a `Locator`.
+
+## Construction and locators
+
+- **Never construct directly.** `PageFactory.create(SomePage, page)`, so a v2
+  override resolves. `tests/test_no_direct_page_construction.py` enforces it;
+  the escape is a `# allow-direct-construct` comment on the line.
+- **Every element is a named `@property` returning a `Locator`.** A selector
+  that depends on a value lives in a private builder (`_row_for(sku)`); a
+  public method only calls getters and builders. `tests/test_no_inline_selectors.py`
+  holds this at zero; a genuine exception carries `allow-inline-selector` on the
+  line with the reason beside it.
+- A derived locator that needs a name in the action log goes through
+  `named(loc, "label", owner=self)` (`infrastructure.action_logging`).
+- **Interpolating a runtime value into a selector needs `utils.selector_escape`**:
+  `f"[data-sku='{css_string(sku)}']"` for CSS (it escapes, you keep the
+  quotes), `f"xpath=//td[.={xpath_literal(name)}]"` for XPath (it returns the
+  quotes too) — the two are not interchangeable. A class
+  constant needs nothing. The post-edit hook flags a bare variable inside a
+  quoted selector value.
+- **A new directory under `pages/` or `workflows/` needs an `__init__.py`**, or
+  the AST guards silently skip everything in it (`tests/test_wiring_contract.py`
+  fails if you forget).
+
+## Readers and actions
+
+- A reader (`get_*`) carries `@reader_step("Get …")`, an action `@allure.step`.
+  `@reader_step` shows the step only while `FW_ALLURE_READ_STEPS` is on, which
+  keeps the "actions only" report honest; `tests/unit/test_reader_steps_units.py`
+  holds every `get_*` in `pages/` to it.
+- **`is_visible()` is a snapshot.** Use it only where a wait has already
+  guaranteed THAT element rendered (`is_page_loaded()` behind
+  `wait_until_loaded()`). A reader answering "which of these are shown" must
+  wait — once for the container or first row, then read the column in one
+  call (`OrdersPage.get_visible_order_numbers`), or per element on the probe
+  tier when absence is a legal answer.
+
+## Navigation and readiness
+
+A **directly addressable** page declares `PATH` — `base_url + PATH` renders it
+on its own — and defines both `is_page_loaded()` (a snapshot) and
+`wait_until_loaded()` (the wait). A route that needs an id or a query string
+(`/product/<id>`, `/account/orders/<id>`) gets no `PATH`; its page still
+implements `wait_until_loaded()` when something navigates to it.
+
+- The base `wait_until_loaded()` raises `NotImplementedError`; the base
+  `is_page_loaded()` returns `True`, so a missing override of that one is
+  silent — always write the anchor. `BasePage.__init_subclass__` warns for a
+  `PATH` page missing either; `__skip_*_check__` opts out, deliberately only.
+- **A method that lands on another page returns through its wait**:
+  `self.page.wait_for_url(f"**{NextPage.PATH}")` then
+  `return next_page.wait_until_loaded()`, or the second line alone for a
+  PATH-less page. Never sync on another page object's private element.
+  `tests/test_readiness_contract.py` enforces both.
+- Navigate through the navbars (`catalog.navbar.open_orders()`,
+  `navbar.click_cart()`); the v2 extras live on the v2 navbar overrides.
+
+## Timeouts
+
+Name a tier: omit `timeout=` to inherit the default, or pass
+`self._ms(self._probe_timeout)` / `self._ms(self._timeout)` /
+`self._ms(self._page_load_timeout)`. There are no other `BasePage` tiers;
+`expect(...)` runs on `FW_ASSERTION_TIMEOUT`, which conftest applies.
+`tests/test_named_timeout_tiers.py` bans raw literals (escape:
+`# allow-raw-timeout`); the hook also flags an attribute that is not a tier.
+
+## Versions and components
+
+- A v2 difference is an override in `pages/versions/v2/`:
+  `@version_page(CartPage, AppVersion.V2)` on a subclass that replaces
+  **getters**, not whole methods.
+- A **component** is a cohesive fragment — one root, one set of locators,
+  behaviour that makes sense on its own (`CustomerNavbar`, `FlashMessages`).
+  The criterion is that cohesion, not the number of pages that use it: a
+  self-contained panel used by one page is still worth extracting when it
+  would otherwise swamp that page.

@@ -70,6 +70,10 @@ class AdminProductFormPage(BasePage):
     def is_page_loaded(self) -> bool:
         return self._sku.is_visible()
 
+    def wait_until_loaded(self) -> "AdminProductFormPage":
+        expect(self._sku).to_be_visible()
+        return self
+
     # ── Field setters (chainable) ────────────────────────────
 
     @allure.step("Set SKU")
@@ -132,7 +136,7 @@ class AdminProductFormPage(BasePage):
         self._save_button.click()
         products = PageFactory.create(AdminProductsPage, self.page)
         self.page.wait_for_url(f"**{products.PATH}")
-        return products
+        return products.wait_until_loaded()
 
     @allure.step("Click Save (expecting failure)")
     def click_save_expecting_failure(self) -> "AdminProductFormPage":
@@ -156,4 +160,4 @@ class AdminProductFormPage(BasePage):
         self._cancel_button.click()
         products = PageFactory.create(AdminProductsPage, self.page)
         self.page.wait_for_url(f"**{products.PATH}")
-        return products
+        return products.wait_until_loaded()

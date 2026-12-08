@@ -18,7 +18,7 @@ from core.page_factory import PageFactory
 from pages.components.admin_navbar import AdminNavbar
 from pages.components.flash_messages import FlashMessages
 from utils.money import parse_money
-from infrastructure.action_logging import named
+from infrastructure.action_logging import named, reader_step
 from utils.selector_escape import css_string
 
 # Navigation targets: imported lazily INSIDE the methods that return them
@@ -92,6 +92,10 @@ class AdminProductsPage(BasePage):
     def is_page_loaded(self) -> bool:
         return self._title.is_visible()
 
+    def wait_until_loaded(self) -> "AdminProductsPage":
+        expect(self._title).to_be_visible()
+        return self
+
     def is_empty(self) -> bool:
         # Instant DOM check — see CartPage.is_empty docstring.
         return self._empty.count() > 0
@@ -102,21 +106,21 @@ class AdminProductsPage(BasePage):
 
     # ── Per-row reads ────────────────────────────────────────
 
-    @allure.step("Get admin row name for SKU")
+    @reader_step("Get admin row name for SKU")
     def get_row_name(self, sku: str) -> str:
         return self._row_for_sku(sku).locator(self._row_name_css).inner_text().strip()
 
-    @allure.step("Get admin row price for SKU")
+    @reader_step("Get admin row price for SKU")
     def get_row_price(self, sku: str) -> Decimal:
         text = self._row_for_sku(sku).locator(self._row_price_css).inner_text()
         return parse_money(text)
 
-    @allure.step("Get admin row stock for SKU")
+    @reader_step("Get admin row stock for SKU")
     def get_row_stock(self, sku: str) -> int:
         text = self._row_for_sku(sku).locator(self._row_stock_css).inner_text()
         return int(text.strip())
 
-    @allure.step("Get admin row status for SKU")
+    @reader_step("Get admin row status for SKU")
     def get_row_status(self, sku: str) -> str:
         return (
             self._row_for_sku(sku).locator(self._row_status_css).inner_text().strip()
@@ -132,8 +136,7 @@ class AdminProductsPage(BasePage):
         form = PageFactory.create(AdminProductFormPage, self.page)
         # Form has no static PATH (new/edit share a template); sync on its
         # SKU field via web-first expect instead of wait_for_url.
-        expect(form._sku).to_be_visible()
-        return form
+        return form.wait_until_loaded()
 
     @allure.step("Click Edit for SKU")
     def click_edit_for(self, sku: str) -> "AdminProductFormPage":
@@ -146,8 +149,7 @@ class AdminProductsPage(BasePage):
         edit_btn.click()
         form = PageFactory.create(AdminProductFormPage, self.page)
         # Form has no static PATH; sync on its SKU field.
-        expect(form._sku).to_be_visible()
-        return form
+        return form.wait_until_loaded()
 
     @allure.step("Click Delete for SKU")
     def click_delete_for(self, sku: str) -> "AdminProductsPage":

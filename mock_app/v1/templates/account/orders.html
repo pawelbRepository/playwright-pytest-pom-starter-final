@@ -4,7 +4,11 @@
 {% block content %}
 <div class="d-flex justify-content-between align-items-center mb-4">
   <h1 class="h3 mb-0" id="orders-title">My orders</h1>
-  <span class="text-muted small" id="orders-count">{{ orders|length }} orders</span>
+  <div class="d-flex align-items-center gap-3">
+    <span class="text-muted small" id="orders-count">{{ orders|length }} orders</span>
+    <a href="{{ url_for('account.orders_export') }}"
+       class="btn btn-sm btn-outline-primary" id="orders-export-csv">Export CSV</a>
+  </div>
 </div>
 
 {% if orders %}

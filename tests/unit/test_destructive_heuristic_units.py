@@ -21,6 +21,7 @@ module nobody runs, which is the failure this belt-and-braces pair avoids.
 """
 from __future__ import annotations
 
+import ast
 import sys
 
 import allure
@@ -75,13 +76,33 @@ class TestLooksDestructive:
     @pytest.mark.regression
     @pytest.mark.parametrize("name", [
         "test_addendum_rendered",   # 'add' inside 'addendum' — not a boundary
-        "test_created_column",      # wait: 'created' IS a listed verb → see note
+        "test_created_column",      # 'created' IS a form of 'create' → see note
     ])
     def test_word_boundary(self, name):
         # 'addendum' must NOT match (no _ / end after 'add'); 'created_column'
-        # DOES match because 'created' is an explicit verb bounded by '_'.
+        # DOES match because 'created' is an inflection of the 'create' stem,
+        # bounded by '_'.
         expected = name == "test_created_column"
         assert _looks_destructive(name) is expected
+
+    @allure.story("A stem is recognised whatever tense the name is written in")
+    @pytest.mark.regression
+    @pytest.mark.parametrize("name", [
+        "test_create_a_product",        # imperative
+        "test_creates_a_product",       # third person — the narrative style
+        "test_creating_a_product",      # gerund
+        "test_created_a_product",       # past
+        "test_express_delivery_adds_shipping_cost",
+        "test_coupon_discount_lands_on_the_placed_order",
+        "test_submitting_the_form",     # final-consonant doubling
+        "test_cancelling_an_order",
+        "test_coupon_applies_to_the_cart",  # y -> ies
+    ])
+    def test_inflections_all_match_one_stem(self, name):
+        # The old tuple listed literals, so "create" and "created" were two
+        # entries and "creates"/"creating" were simply absent — the two real
+        # names above were @destructive and went unrecognised.
+        assert _looks_destructive(name) is True
 
     @allure.story("A read-only exclusion cancels an otherwise-matching verb")
     @pytest.mark.regression
@@ -89,17 +110,65 @@ class TestLooksDestructive:
         "test_create_rejected",              # 'create' matches, 'rejected' excludes
         "test_submit_expecting_failure",     # 'submit' matches, 'expecting_failure' excludes
         "test_cannot_delete_locked_model",   # 'delete' matches, 'cannot' excludes
-        "test_remove_blocked_from_queue",    # 'remove' matches, 'blocked_from' excludes
+        "test_customer_blocked_from_admin_products",  # 'blocked' matches, 'blocked_from' excludes
     ])
     def test_read_only_exclusions_cancel_the_verb(self, name):
         assert _looks_destructive(name) is False
 
+    @allure.story("An action AFTER the rejection is a real, successful mutation")
+    @pytest.mark.regression
+    @pytest.mark.parametrize("name", [
+        "test_invalid_coupon_is_rejected_then_a_valid_one_applies",
+        "test_empty_form_rejects_then_the_corrected_one_creates_a_product",
+    ])
+    def test_a_verb_after_the_rejection_still_flags(self, name):
+        # Reading "rejected" as a whole-name veto let a test that drives the app
+        # into its own refusal AND then completes the action look read-only.
+        assert _looks_destructive(name) is True
+
+    @allure.story("Only what follows the LAST rejection counts")
+    @pytest.mark.regression
+    def test_the_last_rejection_decides(self):
+        # 'add' sits between two rejections, so it is the fate of the second
+        # one, not a follow-up action.  Measuring from the FIRST rejection would
+        # read it as a successful mutation.
+        assert _looks_destructive("test_create_rejected_then_add_rejected") is False
+
+    @allure.story("A refusal cancels every verb AFTER it")
+    @pytest.mark.regression
+    @pytest.mark.parametrize("name", [
+        "test_cannot_delete_then_create_anything",
+        "test_customer_blocked_from_checkout_and_order_history",
+    ])
+    def test_verbs_after_a_refusal_are_cancelled(self, name):
+        assert _looks_destructive(name) is False
+
+    @allure.story("A verb BEFORE the refusal is a real mutation")
+    @pytest.mark.regression
+    @pytest.mark.parametrize("name", [
+        "test_admin_blocks_user_then_user_cannot_log_in",
+        "test_remove_item_then_customer_blocked_from_checkout",
+    ])
+    def test_verbs_before_a_refusal_still_flag(self, name):
+        # Reading "cannot" as a whole-name veto let the test that BLOCKS a
+        # shared seeded user — the race this guard exists for — look read-only.
+        assert _looks_destructive(name) is True
+
+    @allure.story("expecting_failure still vetoes the whole name")
+    @pytest.mark.regression
+    def test_expecting_failure_is_absolute(self):
+        assert _looks_destructive("test_add_item_then_submit_expecting_failure") is False
+
 
 class _FakeItem:
-    """Minimal stand-in for a pytest Item: only name and markers are consulted."""
+    """Minimal stand-in for a pytest Item: name, originalname and markers.
+
+    ``originalname`` is ``name`` without the parametrize id, exactly as pytest
+    sets it — every real e2e item is ``test_x[chromium]``."""
 
     def __init__(self, name: str, *markers: str) -> None:
         self.name = name
+        self.originalname = name.split("[", 1)[0]
         self._markers = set(markers)
 
     def get_closest_marker(self, marker: str):
@@ -122,6 +191,18 @@ class TestNeedsDestructiveMarker:
         "test_create_model", "test_delete_widget", "test_toggle_flag",
     ])
     def test_unmarked_sut_test_is_flagged(self, name):
+        assert _needs_destructive_marker(_FakeItem(name)) is True
+
+    @allure.story("A verb ending the name still flags once pytest appends the browser id")
+    @pytest.mark.regression
+    @pytest.mark.parametrize("name", [
+        "test_order_is_cancelled[chromium]",
+        "test_invalid_coupon_is_rejected_then_a_valid_one_applies[firefox]",
+    ])
+    def test_parametrize_id_does_not_hide_a_final_verb(self, name):
+        # pytest-playwright parametrizes every e2e test by browser.  Matching
+        # the full ``name`` put "[chromium]" after the final verb, where the
+        # regex wants ``_`` or the end of the string.
         assert _needs_destructive_marker(_FakeItem(name)) is True
 
     @allure.story("Either opt-out marker silences it")
@@ -151,6 +232,102 @@ class TestNeedsDestructiveMarker:
     @pytest.mark.regression
     def test_read_only_name_not_flagged(self):
         assert _needs_destructive_marker(_FakeItem("test_catalog_lists_products")) is False
+
+
+def _mark_name(dec: ast.expr) -> str:
+    """``pytest.mark.<name>`` -> ``"<name>"``; anything else -> ``""``."""
+    node = dec.func if isinstance(dec, ast.Call) else dec
+    if (
+        isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Attribute)
+        and node.value.attr == "mark"
+    ):
+        return node.attr
+    return ""
+
+
+def _e2e_tests() -> dict[str, frozenset[str]]:
+    """``test name -> its markers`` for every test in ``tests/e2e``.
+
+    Pure AST, mirroring pytest's own resolution (module ``pytestmark`` + class
+    decorators + function decorators), so this needs no collection and no
+    browser.
+    """
+    out: dict[str, frozenset[str]] = {}
+    seen_in: dict[str, Path] = {}
+    # rglob, as tests/test_marker_taxonomy.py: a subfolder of tests/e2e holds
+    # tests too.  Keyed by bare name, so a name used twice — in two files or in
+    # two classes of one — must fail loudly rather than let one test's markers
+    # silently stand in for the other's.
+    for path in sorted((_REPO_ROOT / "tests" / "e2e").rglob("test_*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        module_marks: set[str] = set()
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == "pytestmark" for t in node.targets
+            ):
+                values = node.value.elts if isinstance(node.value, (ast.List, ast.Tuple)) else [node.value]
+                module_marks |= {_mark_name(v) for v in values}
+
+        def visit(body, inherited):
+            for node in body:
+                if isinstance(node, ast.ClassDef):
+                    visit(node.body, inherited | {_mark_name(d) for d in node.decorator_list})
+                elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and \
+                        node.name.startswith("test_"):
+                    marks = inherited | {_mark_name(d) for d in node.decorator_list}
+                    assert node.name not in out, (
+                        f"{node.name} is defined twice ({seen_in[node.name].name}, "
+                        f"{path.name}) — this scan keys tests by name; rename one"
+                    )
+                    out[node.name] = frozenset(marks - {""})
+                    seen_in[node.name] = path
+
+        visit(tree.body, module_marks)
+    return out
+
+
+@allure.epic("Framework")
+@allure.feature("Destructive-marker heuristic")
+class TestHeuristicAgainstTheRealSuite:
+    """The mechanics above are pinned on invented names; this checks the
+    vocabulary against the names the suite actually has, which is the only
+    version of the question that can go stale on a rename.
+
+    KNOWN BLIND SPOT, deliberate: several tests are @destructive for a reason
+    their name does not state (``test_wishlist_badge_reflects_count`` adds
+    products to a shared customer's wishlist).  Only the declaration covers those — no
+    verb list can, without flagging read-only names that share the topic.
+    """
+
+    @allure.story("Nothing in the real suite is flagged without the author saying so")
+    @pytest.mark.regression
+    def test_no_false_alarm_in_the_real_suite(self):
+        tests = _e2e_tests()
+        assert tests, "the AST scan found no e2e tests — it is checking nothing"
+        offenders = sorted(
+            name for name, marks in tests.items()
+            if _looks_destructive(name) and not ({"destructive", "parallel_safe"} & marks)
+        )
+        assert not offenders, (
+            "the heuristic flags these tests, which declare neither "
+            f"@destructive nor @parallel_safe: {offenders}. Either the marker is "
+            "genuinely missing, or a verb stem is too broad and should be "
+            "narrowed — a warning nobody can act on gets ignored, and then the "
+            "real one does too."
+        )
+
+    @allure.story("The real names the stems were extended for still exist and still match")
+    @pytest.mark.regression
+    @pytest.mark.parametrize("name", [
+        "test_express_delivery_adds_shipping_cost",
+        "test_coupon_discount_lands_on_the_placed_order",
+    ])
+    def test_named_mutation_is_recognised(self, name):
+        tests = _e2e_tests()
+        assert name in tests, f"{name} was renamed — update this list"
+        assert "destructive" in tests[name]
+        assert _looks_destructive(name) is True
 
 
 @allure.epic("Framework")

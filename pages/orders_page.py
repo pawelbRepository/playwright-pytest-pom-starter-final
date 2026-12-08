@@ -1,6 +1,9 @@
 """Customer order history — ``/account/orders``."""
 from __future__ import annotations
 
+import csv
+import io
+from dataclasses import dataclass
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
@@ -12,7 +15,7 @@ from core.page_factory import PageFactory
 from pages.components.customer_navbar import CustomerNavbar
 from pages.components.flash_messages import FlashMessages
 from utils.money import parse_money
-from infrastructure.action_logging import named
+from infrastructure.action_logging import named, reader_step
 from utils.selector_escape import xpath_literal
 
 # Navigation targets: imported lazily INSIDE the methods that return them
@@ -22,6 +25,20 @@ from utils.selector_escape import xpath_literal
 # follow them — at zero runtime cost: TYPE_CHECKING is False when Python runs.
 if TYPE_CHECKING:
     from pages.order_detail_page import OrderDetailPage
+
+
+@dataclass(frozen=True)
+class OrdersCsvExport:
+    """What the orders CSV export handed over, already parsed.
+
+    ``rows`` are keyed by the CSV header; ``saved_path`` is the copy filed under
+    ``FW_DOWNLOAD_DIR/<env>`` for a human to open (replaced by the next run of
+    the same environment, or saved beside it under a timestamped name when the
+    old copy is locked; ``""`` if it could not be written).
+    """
+    header: list[str]
+    rows: list[dict[str, str]]
+    saved_path: str
 
 
 class OrdersPage(BasePage):
@@ -55,6 +72,10 @@ class OrdersPage(BasePage):
     @property
     def _empty(self) -> Locator:
         return self.page.locator("#orders-empty")
+
+    @property
+    def _export_csv_button(self) -> Locator:
+        return self.page.locator("#orders-export-csv")
 
     # Row-by-number XPath template + row-relative control selectors —
     # declared as overridable getters so the v2 markup (data-testid)
@@ -106,11 +127,15 @@ class OrdersPage(BasePage):
     def is_page_loaded(self) -> bool:
         return self._title.is_visible()
 
+    def wait_until_loaded(self) -> "OrdersPage":
+        expect(self._title).to_be_visible()
+        return self
+
     def is_empty(self) -> bool:
         # Instant DOM check — see CartPage.is_empty docstring.
         return self._empty.count() > 0
 
-    @allure.step("Get visible order numbers")
+    @reader_step("Get visible order numbers")
     def get_visible_order_numbers(self) -> list[str]:
         """Return every order number (e.g. 'ORD-00001') from the table, in DOM order.
 
@@ -125,12 +150,48 @@ class OrdersPage(BasePage):
         self._row_any.or_(self._empty).first.wait_for(state="visible")
         if self.is_empty():
             return []
+        # ONE round trip for the whole column, not one per row: the seeded
+        # customer's history grows with every run, and a per-row read took ~30 s
+        # at 300 orders — a window in which the table itself can change.
         return [
-            row.locator(self._row_number_css).inner_text().strip()
-            for row in self._row_any.all()
+            text.strip()
+            for text in self._row_any.locator(self._row_number_css).all_inner_texts()
         ]
 
-    @allure.step("Get total for order number")
+    @reader_step("Get order totals by order number")
+    def get_order_totals(self) -> dict[str, Decimal]:
+        """Every row's total keyed by its order number, in DOM order.
+
+        Two whole-column reads, not one per row, with the readiness wait of
+        :meth:`get_visible_order_numbers`; a re-render between them that changes
+        the row count raises instead of pairing numbers with the wrong totals.
+        """
+        numbers = self.get_visible_order_numbers()
+        if not numbers:
+            return {}
+        totals = self._row_any.locator(self._row_total_css).all_inner_texts()
+        return dict(zip(numbers, (parse_money(total) for total in totals), strict=True))
+
+    @allure.step("Export orders as CSV")
+    def export_csv(self) -> OrdersCsvExport:
+        """Click Export CSV and return the file's header and rows.
+
+        The browser is NOT allowed to write the file (``FW_ACCEPT_DOWNLOADS`` is
+        off by default — see ``Settings``): ``_download_via`` reads the content
+        over the session from the download's URL, and the copy a human can open
+        is filed under ``FW_DOWNLOAD_DIR`` by ``keep_downloaded_text``.
+        """
+        file_name, body = self._download_via(self._export_csv_button.click)
+        text = body.decode("utf-8-sig")
+        reader = csv.DictReader(io.StringIO(text))
+        rows = list(reader)
+        return OrdersCsvExport(
+            header=list(reader.fieldnames or []),
+            rows=rows,
+            saved_path=self.keep_downloaded_text(file_name, text),
+        )
+
+    @reader_step("Get total for order number")
     def get_total_for(self, order_number: str) -> Decimal:
         cell = self._row_for_number(order_number).locator(self._row_total_css)
         return parse_money(cell.inner_text())
@@ -147,8 +208,7 @@ class OrdersPage(BasePage):
         detail = PageFactory.create(OrderDetailPage, self.page)
         # Post-navigation sync — OrderDetailPage has no static PATH
         # (order id in URL), so sync on its number via web-first expect.
-        expect(detail._number).to_be_visible()
-        return detail
+        return detail.wait_until_loaded()
 
     @allure.step("Click View on first (newest) order")
     def click_view_first(self) -> "OrderDetailPage":
@@ -159,5 +219,4 @@ class OrdersPage(BasePage):
         self._first_view_button.click()
         detail = PageFactory.create(OrderDetailPage, self.page)
         # Post-navigation sync.
-        expect(detail._number).to_be_visible()
-        return detail
+        return detail.wait_until_loaded()

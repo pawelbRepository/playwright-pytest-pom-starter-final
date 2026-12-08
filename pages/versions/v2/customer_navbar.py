@@ -13,6 +13,7 @@ from playwright.sync_api import Locator
 
 from core.page_factory import PageFactory, version_page
 from core.types import AppVersion
+from infrastructure.action_logging import reader_step
 from pages.components.customer_navbar import CustomerNavbar
 
 # Navigation targets: imported lazily INSIDE the methods that return them
@@ -41,7 +42,7 @@ class V2CustomerNavbar(CustomerNavbar):
     def _menu_change_password(self) -> Locator:
         return self.page.locator("[data-testid='menu-change-password']")
 
-    @allure.step("Get wishlist count (navbar badge)")
+    @reader_step("Get wishlist count (navbar badge)")
     def get_wishlist_count(self) -> int:
         """Count from the wishlist badge — 0 if no badge (empty wishlist)."""
         if self._wishlist_badge.count() == 0:
@@ -55,7 +56,7 @@ class V2CustomerNavbar(CustomerNavbar):
         self._wishlist_link.click()
         wishlist = PageFactory.create(WishlistPage, self.page)
         self.page.wait_for_url(f"**{wishlist.PATH}")
-        return wishlist
+        return wishlist.wait_until_loaded()
 
     @allure.step("Open Change password from user menu")
     def open_change_password(self) -> "ChangePasswordPage":
@@ -65,4 +66,4 @@ class V2CustomerNavbar(CustomerNavbar):
         self._menu_change_password.click()
         change_password = PageFactory.create(ChangePasswordPage, self.page)
         self.page.wait_for_url(f"**{change_password.PATH}")
-        return change_password
+        return change_password.wait_until_loaded()

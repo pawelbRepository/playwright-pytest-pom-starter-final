@@ -12,6 +12,7 @@ from playwright.sync_api import Locator, Page, expect
 
 from core.base_page import BasePage
 from core.page_factory import PageFactory
+from infrastructure.action_logging import reader_step
 from pages.components.customer_navbar import CustomerNavbar
 from pages.components.flash_messages import FlashMessages
 from utils.money import parse_money
@@ -60,15 +61,19 @@ class CheckoutReviewPage(BasePage):
     def is_page_loaded(self) -> bool:
         return self._form.is_visible()
 
-    @allure.step("Get total from review step")
+    def wait_until_loaded(self) -> "CheckoutReviewPage":
+        expect(self._form).to_be_visible()
+        return self
+
+    @reader_step("Get total from review step")
     def get_total_value(self) -> Decimal:
         return parse_money(self._total.inner_text())
 
-    @allure.step("Get payment card from review step")
+    @reader_step("Get payment card from review step")
     def get_payment_card_text(self) -> str:
         return self._payment_card.inner_text().strip()
 
-    @allure.step("Get shipping address from review step")
+    @reader_step("Get shipping address from review step")
     def get_shipping_text(self) -> str:
         return self._shipping_address.inner_text().strip()
 
@@ -81,5 +86,4 @@ class CheckoutReviewPage(BasePage):
         confirmation = PageFactory.create(OrderConfirmationPage, self.page)
         # OrderConfirmationPage has no static PATH (order id in URL); sync on
         # its title via web-first expect instead of wait_for_url.
-        expect(confirmation._title).to_be_visible()
-        return confirmation
+        return confirmation.wait_until_loaded()

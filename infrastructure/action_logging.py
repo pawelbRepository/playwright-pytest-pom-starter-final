@@ -10,8 +10,9 @@ raises, a second line follows — ``… FAILED after 5.0s: Locator.click: Timeou
 non-element wrappers (``Keyboard.press`` / ``Page.goto`` / ``Page.wait_for_url``
 / ``Page.reload``) log intent only.  Without it the trail was
 byte-identical for a click that succeeded in 50 ms and one that burned its whole
-timeout, and a CAUGHT failure left no trace at all.  Actions log the outcome at
-WARNING, the read/query trail at its own DEBUG.
+timeout, and a CAUGHT failure left no trace at all.  A failed action logs its
+outcome at WARNING — except ``wait_for``, whose "not there yet" is an answer a
+page object asks for, at DEBUG — and the read/query trail at its own DEBUG.
 Each line carries the element's **variable name** when the ``Locator`` was tagged
 (BasePage auto-tag on ``@property`` locators, or the :func:`named` helper on
 builder / derived locators); otherwise the raw selector, as before.
@@ -78,7 +79,7 @@ import logging
 import os
 import time
 from functools import wraps
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ParamSpec, TypeVar
 
 from playwright.sync_api import Keyboard, Locator, Page
 
@@ -87,6 +88,9 @@ from config.settings import get_settings
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+T = TypeVar("T")
+P = ParamSpec("P")
 
 logger = logging.getLogger("core.actions")
 
@@ -214,6 +218,38 @@ def named(loc: "Locator", label: str, owner: object | None = None) -> "Locator":
     return loc
 
 
+def reader_step(title: str) -> "Callable[[Callable[P, T]], Callable[P, T]]":
+    """``@allure.step`` for a page-object READER (a ``get_*`` that returns a value),
+    shown in the report only while ``FW_ALLURE_READ_STEPS`` is on.
+
+    Use it instead of ``@allure.step`` on readers: a plain step stays in the
+    report with ``FW_ALLURE_READ_STEPS=false``, so the report would not be the
+    actions-only view that knob describes.  The domain-level name ("Get cart
+    total" reads better than the selector-level "Read text [x]" under it) is
+    kept while the knob is on.  Actions keep ``@allure.step``: they are always
+    reported.  ``tests/unit/test_reader_steps_units.py`` holds every ``get_*``
+    in ``pages/`` to this.
+
+    The knob is read at CALL time, not at decoration time, so the singleton a
+    test session installs (after this module is imported) is the one that
+    decides.  ``.log`` lines are unaffected either way.
+    """
+    def decorate(func: "Callable[P, T]") -> "Callable[P, T]":
+        stepped = allure.step(title)(func)
+
+        @wraps(func)
+        def wrapper(*args: "P.args", **kwargs: "P.kwargs") -> T:
+            __tracebackhide__ = True  # a failing reader's traceback starts at the reader
+            if get_settings().allure_read_steps:
+                return stepped(*args, **kwargs)
+            return func(*args, **kwargs)
+
+        wrapper._fw_reader_step = True
+        return wrapper
+
+    return decorate
+
+
 #: Elements that CARRY A MESSAGE rather than a value.  Checked before the token
 #: match, because a mask token can land in the CONTAINER instead of the data:
 #: ``[data-testid='change-password-form'] .form-text.text-danger`` holds a
@@ -276,7 +312,7 @@ _INDENT = "  "
 #: ``ignore_case`` on 12, ``use_inner_text`` on 4 and ``pseudo`` on 1.  Every
 #: OTHER parameter — ``expected`` / ``value`` / ``count`` / ``visible`` /
 #: ``checked`` / ``ratio`` / … — is part of the expectation and belongs in the
-#: trail.  A four-name denylist, not a 55-matcher table: the same reasoning that
+#: trail.  A four-name denylist, not a 52-matcher table: the same reasoning that
 #: lets one ``__getattr__`` rule cover every matcher.
 _EXPECTATION_MODIFIERS = frozenset({"timeout", "ignore_case", "use_inner_text", "pseudo"})
 
@@ -310,7 +346,7 @@ class AssertionsProxy:
     and ``not_to_have_value`` alike, plus ``on`` / ``once`` / ``remove_listener`` —
     with no ``.not_`` property to special-case.
     Names print with underscores turned to spaces, which reads as English for all
-    of them ("Expect [CartPage.summary_total] to have text = '$40.00'") and needs no
+    of them ("Expect [CartPage.summary total] to have text = '$40.00'") and needs no
     per-matcher mapping table to maintain.
 
     Non-callables and dunders pass straight through, so this stays a transparent
@@ -523,6 +559,19 @@ def enable_action_logging() -> None:
         if original is None:
             return
 
+        # ``wait_for`` ANSWERS a question — "is it there yet?" — and "no" is a
+        # routine answer a page object asks for on purpose (an optional element,
+        # a retry that waits for the first attempt to take).  Reporting it at
+        # WARNING dressed an answer up as a defect and buried the real warnings
+        # in noise.  A ``wait_for`` that fails for real takes the test down with
+        # it and is reported by the failure itself.  Every other wrapped method
+        # is an ACTION on an element the caller believes is there, so ITS
+        # failure is abnormal by construction and stays at WARNING.  The Allure
+        # step of a caught ``wait_for`` still ends "broken" — allure marks every
+        # step an exception leaves — so a red step under a green test is that
+        # answer, not a hidden failure.
+        failure_level = logging.DEBUG if name == "wait_for" else logging.WARNING
+
         def logged(self, *args, **kwargs):
             try:
                 # Build BOTH strings straight from the renderer, passing the label
@@ -563,7 +612,8 @@ def enable_action_logging() -> None:
                     # ``stacklevel`` stays 2 — this call sits directly in the
                     # wrapper's body, which is the invariant the register pins.
                     try:
-                        logger.warning(
+                        logger.log(
+                            failure_level,
                             "%s%s FAILED after %.1fs: %s",
                             _INDENT, description, time.monotonic() - started,
                             (str(exc).splitlines() or [""])[0],
@@ -714,7 +764,8 @@ def enable_action_logging() -> None:
         # FW_ALLURE_READ_STEPS=false → reads keep the DEBUG .log trail but stop
         # emitting Allure steps, so the report shows only real actions (the
         # readiness-check "Visible?/Count/Read …" flood is the toggle's target).
-        read_steps = settings.allure_read_steps
+        # Read per CALL, like ``reader_step``: frozen here at install, the two
+        # disagreed after an ``override_settings`` ("Get …" gone, "Read …" kept).
 
         def _wrap_read(name: str, verb: str) -> None:
             original = getattr(Locator, name, None)
@@ -722,11 +773,16 @@ def enable_action_logging() -> None:
                 return
 
             valueish = name in ("inner_text", "text_content", "input_value", "get_attribute")
+            # A LIST of values, each one under the same rules as a single read:
+            # redacted to its length without FW_LOG_LOCATE_VALUES, keyword-masked
+            # with it.  Logging the list verbatim would let a column read bypass
+            # both, which is exactly what a single ``inner_text`` cannot do.
+            listish = name in ("all_inner_texts", "all_text_contents")
 
             def logged(self, *args, **kwargs):
                 started = time.monotonic()
                 try:
-                    if read_steps:
+                    if get_settings().allure_read_steps:
                         with allure.step(f"{verb} {_allure_label(self)}"):
                             result = original(self, *args, **kwargs)
                     else:
@@ -750,7 +806,12 @@ def enable_action_logging() -> None:
                         pass
                     raise
 
-                if valueish and not reveal:
+                if listish and result is not None:
+                    shown = (
+                        [_mask_loc(self, str(v)) for v in result] if reveal
+                        else [f"<{len(str(v))} chars>" for v in result]
+                    )
+                elif valueish and not reveal:
                     shown = f"<{len(str(result))} chars>" if result is not None else None
                 elif valueish:
                     shown = _mask_loc(self, str(result)) if result is not None else None
@@ -767,12 +828,18 @@ def enable_action_logging() -> None:
 
             logged.__name__ = name
             logged.__qualname__ = f"Locator.{name}"
+            logged._fw_read_logged = True   # marker for the read-coverage test
             setattr(Locator, name, logged)
 
         for _m2, _v in (
             ("is_visible", "Visible?"), ("is_enabled", "Enabled?"), ("is_checked", "Checked?"),
             ("count", "Count"), ("inner_text", "Read text"), ("text_content", "Read text"),
             ("get_attribute", "Read attr"), ("input_value", "Read value"),
+            # The LIST reads a column or a set of labels is read through. Without
+            # them a test could log "these values disagree with the filter" and
+            # the trail above it showed the click that applied the filter, then
+            # nothing about what the page answered.
+            ("all_inner_texts", "Read texts"), ("all_text_contents", "Read texts"),
         ):
             _wrap_read(_m2, _v)
 

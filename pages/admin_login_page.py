@@ -71,6 +71,10 @@ class AdminLoginPage(BasePage):
         # ``input[name=email]`` so we anchor on the admin-specific submit.
         return self._submit_button.is_visible()
 
+    def wait_until_loaded(self) -> "AdminLoginPage":
+        expect(self._submit_button).to_be_visible()
+        return self
+
     @allure.step("Sign in as admin")
     def sign_in(self, email: str, password: str) -> "AdminDashboardPage":
         """Submit + wait for the post-redirect page to render.
@@ -111,7 +115,8 @@ class AdminLoginPage(BasePage):
                 self._probe_timeout,
                 self.PATH,
             )
-        return dashboard
+            return dashboard
+        return dashboard.wait_until_loaded()
 
     @allure.step("Sign in as admin (expecting failure)")
     def sign_in_expecting_failure(self, email: str, password: str) -> "AdminLoginPage":

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
-from flask import Blueprint, abort, flash, redirect, render_template, url_for
+import csv
+import io
+
+from flask import Blueprint, Response, abort, flash, redirect, render_template, url_for
 from flask_login import current_user, login_required
 
 from mock_app.v1.extensions import db
@@ -29,16 +32,49 @@ def profile():
     return render_template("account/profile.html", form=form)
 
 
+def _customer_orders() -> list[Order]:
+    """The signed-in customer's orders, newest first — ONE query for the
+    history table and its CSV export, so the two cannot drift apart.  ``id``
+    breaks a tie between orders placed in the same instant."""
+    return (
+        Order.query.filter_by(user_id=current_user.id)
+        .order_by(Order.created_at.desc(), Order.id.desc())
+        .all()
+    )
+
+
 @account_bp.route("/orders")
 @login_required
 def orders():
     _require_customer()
-    user_orders = (
-        Order.query.filter_by(user_id=current_user.id)
-        .order_by(Order.created_at.desc())
-        .all()
-    )
+    user_orders = _customer_orders()
     return render_template("account/orders.html", orders=user_orders)
+
+
+@account_bp.route("/orders/export.csv")
+@login_required
+def orders_export():
+    """The signed-in customer's order history as a CSV attachment — the same
+    rows, columns and order (newest first) the orders table renders, with
+    Total as a plain number (``12.50``, where the table shows ``$12.50``)."""
+    _require_customer()
+    user_orders = _customer_orders()
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow(["Order #", "Date", "Items", "Total", "Status"])
+    for order in user_orders:
+        writer.writerow([
+            order.order_number,
+            order.created_at.strftime("%Y-%m-%d"),
+            order.item_count,
+            f"{order.total:.2f}",
+            order.status,
+        ])
+    return Response(
+        buffer.getvalue(),
+        mimetype="text/csv",
+        headers={"Content-Disposition": "attachment; filename=orders.csv"},
+    )
 
 
 @account_bp.route("/orders/<int:order_id>")

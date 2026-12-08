@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "hooks": {
+    "postToolUse": [
+      {
+        "command": "python .cursor/hooks/check_python_edit.py",
+        "matcher": "Write|StrReplace|Edit|MultiEdit",
+        "timeout": 20
+      }
+    ]
+  }
+}

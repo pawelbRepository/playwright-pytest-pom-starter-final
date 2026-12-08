@@ -1,0 +1,86 @@
+---
+description: Repo map, how to verify a change, and the traps that silently disable the framework
+alwaysApply: true
+---
+
+# Playwright + pytest POM starter — ShopMock
+
+A page-object test framework and the app it tests. **ShopMock** is a Flask shop
+in `mock_app/`, in two versions that run side by side: v1 on `localhost:5001`,
+v2 on `localhost:5002` (`python mock_app/run_all.py`). The suite picks one with
+`--env=shopmock_v1` / `--env=shopmock_v2` (`config/environments.json`).
+
+## Layout
+
+- `core/` — `BasePage`, `PageFactory`, `@version_page`, enums.
+- `pages/` — one page object per surface; `components/` (navbars, flash
+  messages); `versions/v2/` — v2 overrides, registered by importing
+  `pages.versions`.
+- `workflows/` — multi-page journeys (`AuthWorkflow`, `CheckoutWorkflow`, …).
+- `config/` — `Settings` (`FW_*`), `env_model.py`, `environments.json`.
+- `infrastructure/` — browser manager, action/read logging.
+- `utils/` — `selector_escape` (`css_string`, `xpath_literal`), `money`,
+  `secret`, `screenshot`, `text_match`.
+- `test_data/` — seeded accounts, SKUs, coupons, `unique_*()` factories.
+- `tests/` — `e2e/` (browser), `unit/` (browser-free), top-level `test_*.py`
+  guards, `constants/`, `conftest.py`.
+- `test-cases/` — manual test cases and user stories; the `test-cases-from-story`
+  skill calibrates on them, and `tests/test_test_case_corpus.py` keeps them and
+  the e2e tests naming each other.
+- Docs at the root: `README.md`, `RUNNING.md`, `CONTRIBUTING.md`,
+  `INTENTIONAL_DECISIONS.shared.md` (the *why*), `mock_app/README.md` (routes,
+  coupons, known app defects).
+
+## Reading without burning the budget
+
+`tests/conftest.py` and `INTENTIONAL_DECISIONS.shared.md` are thousands of
+lines. Grep before reading: `grep -n "^## " <doc>.md` for a table of contents,
+`grep -n "^    def [a-z]" pages/<surface>_page.py` for a page's public surface.
+Open a section of `INTENTIONAL_DECISIONS.shared.md` only when about to CHANGE a
+convention, never to follow one.
+
+## Verifying a change
+
+```bash
+pytest -m framework          # guards + unit tests; no app, no browser
+pytest tests/e2e --env=shopmock_v1   # e2e: needs the mock app running
+pytest tests/e2e --env=shopmock_v2
+```
+
+Run the framework suite once, when the change is complete; the post-edit hook
+already checked each file you wrote. Two e2e failures are **planted on
+purpose** — `test_customer_can_complete_checkout` on v1 and
+`test_seeded_reviews_are_visible` on v2 (README → "Seeded defects"). Never
+"fix" them unless asked.
+
+## Traps — each looks like tidy-up and is not
+
+- **`import pages.versions` is a side-effect import** (conftest,
+  `check_session.py`, `tests/test_versioning.py`): it registers the v2
+  overrides. In conftest and `check_session.py` pyflakes calls it unused;
+  delete it and every v2 override silently falls back to its base class. The
+  `import pages` in two guards is a side-effect import too — it anchors the
+  package path their sweeps start from.
+- **`tests/unit` and the guards are opt-in**: a plain `pytest` deselects them.
+  Use `pytest -m framework` or name the path. `-m unit` selects nothing —
+  `unit` is not a marker.
+- **The mock app does not reload code** (`use_reloader=False`): restart it after
+  editing `mock_app/`.
+- **The SQLite databases persist** (`mock_app/v1/v1.db`, `mock_app/v2/v2.db`).
+  A crashed destructive test can leave Jane blocked; delete the `.db` and
+  restart for a fresh seed. Never run two pytest processes against the same
+  version at once — they mutate each other's data.
+- **Do not run pytest from an elevated shell** here: it plants temp-root
+  entries a normal account cannot clean (RUNNING.md §3.9).
+
+## Golden rules
+
+- Build page objects with `PageFactory.create(SomePage, page)`, never
+  `SomePage(page)`. A test takes them from a fixture or from the method that
+  navigated there.
+- Every element is a named `@property` returning a `Locator`; ordinary methods
+  never accept or return one (`05-layer-contract`).
+- Name a timeout tier, never a raw literal.
+- Configuration goes through `Settings` (`FW_*`), never a raw `os.getenv` —
+  except `TEST_PASSWORD`, `TEST_ADMIN_PASSWORD`, `PYTEST_XDIST_WORKER` and
+  `PYTEST_DEBUG_TEMPROOT` (`tests/unit/test_env_var_inventory.py` is the ledger).

@@ -1,6 +1,12 @@
 reports/
+# Files the SUT handed a test (FW_DOWNLOAD_DIR, one subfolder per environment):
+# run artefacts to inspect and delete, never repo content.
+downloads/
 __pycache__/
 .pytest_cache/
+# tmp_path's numbered directories — moved here from %TEMP% by tests/conftest.py
+# (RUNNING.md sec 3.9), including any quarantined pytest-of-<user>.unreadable-*.
+.pytest-tmp/
 *.pyc
 .env
 auth.json

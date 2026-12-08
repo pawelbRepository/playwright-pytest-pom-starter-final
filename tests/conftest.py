@@ -5,7 +5,7 @@ Provides:
   before any test calls PageFactory
 * CLI flag ``--env`` (the browser/headed/video knobs come from
   pytest-playwright: ``--browser``, ``--headed``, ``--video``, ``--tracing``)
-* Allure + HTML + log wiring — grouped under ``reports/run_<timestamp>/`` by
+* Allure + HTML + log wiring — grouped under ``reports/run_<timestamp>_<env>/`` by
   default, or flat ``reports/<artefact>_<timestamp>`` with
   ``FW_REPORT_PER_RUN_DIR=false``
 * ``page`` (from pytest-playwright) + our own ``logged_in_catalog`` /
@@ -29,6 +29,7 @@ import os
 import re
 import shutil
 import ssl
+import time
 import urllib.error
 import urllib.request
 import warnings
@@ -40,6 +41,7 @@ from typing import TYPE_CHECKING
 import pytest
 from _pytest.main import search_pypath
 from _pytest.runner import CallInfo
+from _pytest.tmpdir import get_user
 from dotenv import load_dotenv
 from playwright.sync_api import Page as _PlaywrightPage
 from pytest import Item
@@ -91,6 +93,131 @@ from utils.screenshot import (
 # Path(__file__) = <repo>/tests/conftest.py  →  parents[1] = <repo>
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 load_dotenv(_REPO_ROOT / ".env")
+
+# ── pytest temp root — repo-local, never %TEMP% ──────────────────────────
+# Same failure shape as the UTF-8 report write further down: every test passes
+# and the run still exits 1, because ``pytest_sessionfinish`` raises.  Here the
+# raiser is ``tmp_path``'s numbered-directory cleanup, which resolves every
+# symlink in ``<temproot>/pytest-of-<user>/``.  On a Windows account without the
+# create-symlink privilege (no Developer Mode, no elevation) the
+# ``pytest-current`` link that pytest keeps there can be left pointing at the
+# wrong target by an earlier privileged run, and this account can then neither
+# read it, replace it nor delete it — ``rmdir``, ``icacls`` and ``fsutil`` all
+# answer WinError 5.  Every later run resolves it and dies with
+# ``PermissionError`` at the finish line: pytest tolerates a symlink it failed
+# to CREATE, not a poisoned one it found.
+#
+# A temp root inside the repo means that cleanup only ever walks a directory
+# this account created.  An explicitly exported PYTEST_DEBUG_TEMPROOT keeps
+# winning (``--basetemp`` bypasses both); the mkdir is ours because pytest only
+# creates its own ``pytest-of-<user>`` INSIDE the root.
+_PYTEST_TEMP_ROOT = _REPO_ROOT / ".pytest-tmp"
+# An EMPTY value counts as unset, as pytest itself treats it (it would fall back
+# to %TEMP% while ``Path("")`` here meant the current directory).  The value
+# read back is the EFFECTIVE root — ours, or the one already exported — so the
+# repair below runs against the directory pytest will actually use.
+if not os.environ.get("PYTEST_DEBUG_TEMPROOT"):
+    os.environ["PYTEST_DEBUG_TEMPROOT"] = str(_PYTEST_TEMP_ROOT)
+_PYTEST_EFFECTIVE_TEMP_ROOT = Path(os.environ["PYTEST_DEBUG_TEMPROOT"])
+if _PYTEST_EFFECTIVE_TEMP_ROOT == _PYTEST_TEMP_ROOT:
+    _PYTEST_TEMP_ROOT.mkdir(exist_ok=True)
+
+
+def _quarantine_unreadable_temp_root(temproot: Path) -> Path | None:
+    """Move aside a ``pytest-of-<user>`` this account can no longer read.
+
+    Returns the quarantine path when one was created, else ``None``.
+
+    A repo-local temp root bounds the blast radius of the note above but does
+    not remove the failure, because the poisoning does not come from WHERE the
+    root lives — it comes from WHO created an entry inside it.  pytest makes
+    every directory there with ``mkdir(mode=0o700)``, which on Windows writes an
+    explicit DACL granting SYSTEM, Administrators and OWNER RIGHTS and nothing
+    else: access depends entirely on being the owner.  So one run under a
+    higher-privileged token (an elevated IDE, or endpoint protection acting as
+    SYSTEM) leaves an entry a standard account can neither read, replace nor
+    delete.
+
+    pytest cannot recover by itself and says nothing useful while failing:
+    ``_force_symlink`` swallows the ``unlink`` it could not perform, so a
+    poisoned ``pytest-current`` survives every later run, and
+    ``cleanup_dead_symlinks`` then calls ``resolve().exists()`` on it with no
+    guard.  The ownership check that WOULD name the problem ("The temporary
+    directory … is not owned by the current user") sits behind
+    ``if uid is not None`` and is therefore dead on Windows.  What a human sees
+    instead is ``PermissionError [WinError 5]`` at the end of the session, from
+    that cleanup in ``tmp_path``'s ``pytest_sessionfinish``, after every test
+    already passed.
+
+    Renaming the PARENT is the one repair a standard account can still perform:
+    it rewrites an entry in a directory we own and never opens the children,
+    which is exactly why deleting them fails and this succeeds.  pytest then
+    recreates a clean root on the next call.
+
+    This is not a temp-root rotation (RUNNING.md sec 3.9 explains why that is a
+    stopgap): it fires only on a root already proven unreadable, never once per
+    run.
+    """
+    # Repair once, on the controller.  A worker importing this while the
+    # controller already holds paths under the root would rename them away
+    # mid-run — and any breakage severe enough to matter was already visible
+    # to the controller, which imports first.
+    if os.environ.get("PYTEST_XDIST_WORKER"):
+        return None
+
+    rootdir = temproot / f"pytest-of-{get_user() or 'unknown'}"
+    try:
+        entries: list[Path] | None = list(rootdir.iterdir())
+    except FileNotFoundError:
+        return None
+    except OSError:
+        entries = None  # unreadable wholesale — no probing needed
+    if entries is not None:
+        # ``stat`` follows a symlink the way ``cleanup_dead_symlinks``'
+        # ``resolve().exists()`` does, so a ``PermissionError`` (WinError 5)
+        # marks exactly the entry that breaks the end-of-session cleanup — and
+        # ``stat`` stays quiet about an unreadable numbered dir, which that
+        # cleanup only skips.  Every other error is one the cleanup survives:
+        # an entry another run's cleanup deleted while we listed, a dangling
+        # ``pytest-current`` link it removes itself, a link loop or an unready
+        # drive ``resolve().exists()`` swallows.  Renaming the root on those
+        # would only move a concurrent run's dirs away mid-run.
+        for entry in entries:
+            try:
+                entry.stat()
+            except PermissionError:
+                break
+            except OSError:
+                continue
+        else:
+            return None
+
+    quarantine = rootdir.with_name(
+        f"{rootdir.name}.unreadable-{datetime.now():%Y-%m-%d_%H-%M-%S}"
+    )
+    try:
+        rootdir.rename(quarantine)
+    except OSError as exc:
+        warnings.warn(
+            f"{rootdir} holds an entry this account cannot read, and moving it "
+            f"aside failed ({exc}).  `tmp_path` setup or pytest's end-of-session "
+            f"cleanup will fail with WinError 5.  Ask an administrator to delete "
+            f"{temproot}, or run once with `pytest --basetemp=<writable path>`.  "
+            f"See RUNNING.md sec 3.9.",
+            stacklevel=2,
+        )
+        return None
+    warnings.warn(
+        f"{rootdir} held an entry this account cannot read (created under a "
+        f"different, higher-privileged token) and was moved to {quarantine.name}; "
+        f"pytest will recreate a clean one.  The quarantined copy cannot be "
+        f"deleted without administrator rights.  See RUNNING.md sec 3.9.",
+        stacklevel=2,
+    )
+    return quarantine
+
+
+_quarantine_unreadable_temp_root(_PYTEST_EFFECTIVE_TEMP_ROOT)
 
 # ── Env-var typo sweep ───────────────────────────────────────────────────
 # Fail fast on a mistyped FW_* var BEFORE the Settings singleton is built on
@@ -175,6 +302,25 @@ if TYPE_CHECKING:
 
 _allure_dir_key = pytest.StashKey[str]()
 _env_config_key = pytest.StashKey[dict]()
+# Where @allure.testcase("SM-TC-NNN") links to.  Points at main: a case added on
+# a branch links once the branch is merged.
+_TEST_CASE_LINK_PATTERN = (
+    "https://github.com/pwc-pl-adv-development/playwright-python-pom-starter"
+    "/blob/main/test-cases/{}.md"
+)
+
+
+def _add_test_case_link_pattern(option) -> None:
+    """Give allure-pytest the ``tms`` link pattern, unless the command line did.
+
+    Not in pytest.ini's ``addopts``: there the option is unknown to any run with
+    allure-pytest disabled (``-p no:allure_pytest``), and that run dies on
+    argument parsing.  allure-pytest reads the list when a test records its
+    links, so appending at configure time is in time.
+    """
+    patterns = getattr(option, "allure_link_pattern", None)
+    if patterns is not None and "tms" not in dict(patterns):
+        patterns.append(["tms", _TEST_CASE_LINK_PATTERN])
 
 logger = logging.getLogger(__name__)
 
@@ -246,6 +392,97 @@ def _patch_pytest_html_report_isolation() -> None:
 
 
 _patch_pytest_html_report_isolation()
+
+
+# ── Human-readable durations in the HTML report ──────────────────────────────
+# pytest-html's own Duration column is raw seconds, two decimals
+# (``result.py::TestResult._format_time``) — a test that took 21 minutes reads
+# "1279.43", not anything a reader places at a glance next to a smoke test's
+# "4.71" without doing arithmetic.
+def _format_duration_human(seconds: float) -> str:
+    """``12.34s`` under a minute; ``1min 05s`` under an hour; ``1h 02min 03s``
+    at or above — how a reader scans a stopwatch, not a raw float.
+
+    Seconds keep two decimals only in the sub-minute branch, where the extra
+    precision still means something; a multi-minute or multi-hour run rounds
+    to the nearest whole second instead — nobody reads hundredths on a
+    20-minute test, and a raw float there is exactly the "requires
+    arithmetic" problem this replaces.
+    """
+    # round(seconds, 2) < 60, not seconds < 60: 59.999 is "under a minute" by
+    # the raw float, but formatting IT with two decimals rounds up to the
+    # nonsensical "60.00s" — checking the ALREADY-ROUNDED value routes that
+    # case into the minute branch instead, which correctly reads "1min 00s".
+    if round(seconds, 2) < 60:
+        return f"{seconds:.2f}s"
+    total = int(round(seconds))
+    hours, remainder = divmod(total, 3600)
+    minutes, secs = divmod(remainder, 60)
+    if hours:
+        return f"{hours}h {minutes:02d}min {secs:02d}s"
+    return f"{minutes}min {secs:02d}s"
+
+
+# Genuinely supported seam this time — unlike the two monkeypatches above, these
+# are the plugin's own documented extension points, so they are plain hookimpls.
+# ``optionalhook=True`` is what keeps them harmless when pytest-html is NOT
+# loaded (``-p no:html``, or the plugin uninstalled): the package may still be
+# importable, but its hookspecs are never registered, and a conftest hookimpl
+# for an unknown hook is otherwise a collection-time PluginValidationError.
+# ``py.xml`` is imported inside the bodies, which only run when the plugin fires.
+@pytest.hookimpl(optionalhook=True)
+def pytest_html_results_table_row(report, cells) -> None:
+    """Overwrite the Duration cell (index 2 of ``[result, name, duration,
+    links]`` — ``result.py::TestResult.__init__`` builds exactly that
+    list, in that order, right before firing this hook) with
+    :func:`_format_duration_human`'s reading of the same
+    ``report.duration`` the plugin's own formatter would otherwise use.
+
+    Mutates ``cells`` in place and returns nothing — the hook's return
+    value is discarded; talking back to it by editing the list it handed
+    over is the documented contract, not a workaround.
+    """
+    from py.xml import html as html_
+
+    duration = getattr(report, "duration", None)
+    if duration is None:
+        return
+    cells[2] = html_.td(_format_duration_human(duration), class_="col-duration")
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_html_results_summary(prefix, summary, postfix) -> None:
+    """Rewrite the page-level "N tests ran in X seconds." line (element 0
+    of ``summary`` — ``html_report.py::_generate_report`` builds exactly
+    that ``html.p`` first, before firing this hook) through the same
+    :func:`_format_duration_human` the per-row Duration column already
+    uses — a 3756-second suite total should not still force a reader to
+    do the division the row-level fix above already spared them.
+
+    This hookspec's own signature carries no session/timing object to
+    read the total from directly (``prefix, summary, postfix`` only), so
+    the existing figure is parsed back out of the ``html.p`` node's own
+    rendered text instead of re-derived — that node IS a list (``py.xml``
+    ``Tag`` subclasses ``list``) holding one string child, and ``str()``
+    on it renders the same ``<p>...</p>`` the report would otherwise
+    serialise unchanged. A text shape this hook does not recognise (a
+    future pytest-html rewording it) leaves ``summary`` untouched rather
+    than guessing.
+    """
+    from py.xml import html as html_
+
+    if not summary:
+        return
+    match = re.search(
+        r"^<p>(\d+) tests? ran in ([\d.]+) seconds\.\s*</p>$",
+        str(summary[0]),
+    )
+    if not match:
+        return
+    numtests, raw_seconds = match.group(1), float(match.group(2))
+    summary[0] = html_.p(
+        f"{numtests} tests ran in {_format_duration_human(raw_seconds)}. "
+    )
 
 
 _LOG_OVERRIDES = {
@@ -328,29 +565,88 @@ def pytest_addoption(parser) -> None:
 # the two-phase parallel CI workflow will run it in the -n auto phase
 # and race other workers on the same SQLite rows.
 _DESTRUCTIVE_VERBS = (
-    # Most entries are backed by a currently-marked test; "unblock" and
-    # "place" are carried pre-emptively (no test name uses them today -
-    # the regex still catches "block" and "checkout"/"complete").
+    # Entries are STEMS: ``_DESTRUCTIVE_VERBS_RE`` appends the regular English
+    # inflections (-s/-es/-d/-ed/-ing) itself.  Listing the stem alone is what
+    # keeps the tuple honest: a suite named in the imperative
+    # ("test_create_product") and one named as a narrative ("…_creates_a_second
+    # _product", "test_placing_an_order_…") are both common, and a literal list
+    # only ever matches the spellings somebody thought of.  "unblock" is
+    # carried pre-emptively (no test name uses it today).
     # Extend on adopter SUTs with their own mutation verbs.
-    "create", "created", "edit", "update", "delete",
+    "create", "edit", "update", "delete",
     "register", "toggle", "block", "unblock", "transition",
     "cancel", "apply", "remove", "submit", "change", "complete",
-    "place", "survives", "add", "checkout",
+    "place", "survive", "add", "checkout",
 )
+
+
+def _inflections(stem: str) -> set[str]:
+    """*stem* plus the regular English forms a test name is written in.
+
+    "create" has to cover "creates" (third person), "created" (past) and
+    "creating" (gerund), because all three appear in real names and a literal
+    list only ever contains the ones somebody thought of.  The three spelling
+    rules below are the ones that actually bite: silent-e drop (create ->
+    creating), y -> ies (apply -> applies) and final-consonant doubling (submit
+    -> submitting, cancel -> cancelling).  Over-generation is harmless — a form
+    nobody writes simply never matches.
+    """
+    forms = {stem, stem + "s", stem + "es", stem + "ed", stem + "ing"}
+    if stem.endswith("e"):
+        forms |= {stem + "d", stem[:-1] + "ing", stem[:-1] + "ed"}
+    if stem.endswith("y"):
+        forms |= {stem[:-1] + "ies", stem[:-1] + "ied"}
+    vowels = "aeiou"
+    if (
+        len(stem) >= 3
+        and stem[-1] not in vowels + "wxy"
+        and stem[-2] in vowels
+        and stem[-3] not in vowels
+    ):
+        forms |= {stem + stem[-1] + "ing", stem + stem[-1] + "ed"}
+    return forms
+
+
 _DESTRUCTIVE_VERBS_RE = re.compile(
-    r"(?:^|_)(" + "|".join(_DESTRUCTIVE_VERBS) + r")(?:_|$)"
+    r"(?:^|_)(?:"
+    + "|".join(sorted({form for stem in _DESTRUCTIVE_VERBS for form in _inflections(stem)}))
+    + r")(?:_|$)"
 )
-_DESTRUCTIVE_EXCLUSIONS = (
-    "rejects", "rejected", "expecting_failure",
-    "cannot", "blocked_from",
-)
+# ABSOLUTE exclusion: the test drives the app into its refusal by design, so
+# nothing is mutated no matter which verbs surround it.
+_DESTRUCTIVE_EXCLUSIONS = ("expecting_failure",)
+# REFUSAL exclusions: "…_cannot_…" / "…_blocked_from_…" say that what FOLLOWS
+# them never happens, so only the verbs BEFORE the first one still count —
+# ``test_admin_blocks_user_then_user_cannot_log_in`` blocks a shared seeded
+# user for real, while ``test_customer_blocked_from_admin_products`` names no
+# action of its own.
+_DESTRUCTIVE_REFUSAL_EXCLUSIONS = ("cannot", "blocked_from")
+# OUTCOME exclusions: "…_rejects_…" / "…_is_rejected" describes the fate of the
+# action named BEFORE it, so it only cancels the verbs that precede it.  A verb
+# AFTER one is a second, SUCCESSFUL action — a name shaped like
+# ``…_invalid_coupon_is_rejected_then_a_valid_one_applies`` drives the app into
+# its own refusal AND then changes the cart for real, so it is @destructive.
+_DESTRUCTIVE_OUTCOME_EXCLUSIONS = ("rejects", "rejected")
 
 
 def _looks_destructive(test_name: str) -> bool:
     """Heuristic: does the test name suggest mutation of shared state?"""
+    if any(tok in test_name for tok in _DESTRUCTIVE_EXCLUSIONS):
+        return False
+    heads = [test_name.index(tok) for tok in _DESTRUCTIVE_REFUSAL_EXCLUSIONS if tok in test_name]
+    if heads:
+        test_name = test_name[:min(heads)]
     if not _DESTRUCTIVE_VERBS_RE.search(test_name):
         return False
-    return not any(tok in test_name for tok in _DESTRUCTIVE_EXCLUSIONS)
+    tails = [
+        test_name.rindex(tok) + len(tok)
+        for tok in _DESTRUCTIVE_OUTCOME_EXCLUSIONS
+        if tok in test_name
+    ]
+    if not tails:
+        return True
+    # Only what comes after the LAST rejection can be a follow-up mutation.
+    return bool(_DESTRUCTIVE_VERBS_RE.search(test_name[max(tails):]))
 
 
 def _needs_destructive_marker(item) -> bool:
@@ -375,7 +671,10 @@ def _needs_destructive_marker(item) -> bool:
         return False
     if item.get_closest_marker("parallel_safe"):
         return False
-    return _looks_destructive(item.name)
+    # ``originalname``, not ``name``: pytest-playwright parametrizes every e2e
+    # test by browser, so ``name`` is ``test_order_is_cancelled[chromium]`` and
+    # a verb at the very end would never meet the regex's trailing ``(?:_|$)``.
+    return _looks_destructive(getattr(item, "originalname", None) or item.name)
 
 
 _GUARD_NODEID_RE = re.compile(r"tests/test_[^/]+\.py::")
@@ -796,7 +1095,7 @@ def pytest_configure(config) -> None:
     # Under pytest-xdist, pytest_configure runs in the controller AND in every
     # worker.  Each would otherwise compute its own second-granularity timestamp,
     # so the controller (HTML report) and the workers (the actual allure
-    # *-result.json) would land in DIFFERENT run_<ts>/ folders and scatter.
+    # *-result.json) would land in DIFFERENT run_<ts>_<env>/ folders and scatter.
     # Compute the timestamp ONCE on the controller and hand it to workers via
     # workerinput (see pytest_configure_node below).
     worker_input = getattr(config, "workerinput", None)
@@ -806,18 +1105,26 @@ def pytest_configure(config) -> None:
         timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
     config._fw_report_run_ts = timestamp  # consumed by pytest_configure_node
     # FW_REPORT_PER_RUN_DIR (default ON): group every artefact of this run under a
-    # single reports/run_<ts>/ folder; =false keeps flat reports/<artefact>_<ts>.
+    # single reports/run_<ts>_<env>/ folder; =false keeps flat reports/<artefact>_<ts>.
     per_run = get_settings().report_per_run_dir
     reports_dir = _REPO_ROOT / "reports"
     if per_run:
-        reports_dir = reports_dir / f"run_{timestamp}"
+        # The environment as a SUFFIX (``run_<ts>_shopmock_v2``), not a parent
+        # folder, so the ``reports/run_*`` glob CI and the docs use still
+        # matches.  Read from the option directly: this hook runs long before
+        # the ``settings`` fixture that puts the same name on Settings.
+        # ``or ""`` because a unit-test double answers None for an option it
+        # was not given.
+        env_name = config.getoption("--env") or ""
+        run_dir = f"run_{timestamp}_{env_name}" if env_name else f"run_{timestamp}"
+        reports_dir = reports_dir / run_dir
     # Skip the mkdir for invocations that cannot produce an artefact.  The
     # timestamp is still computed and still shipped to workers above, so nothing
     # downstream changes shape — only the empty directory stops appearing.
     #
     # ``no_artefacts`` is computed ONCE and reused for the log handler below: the
     # first version of this skipped only the mkdir, and the FileHandler a few
-    # lines down then opened ``run_<ts>/test.log`` inside a directory that no
+    # lines down then opened ``run_<ts>_<env>/test.log`` inside a directory that no
     # longer existed — ``pytest tests/e2e --collect-only`` died with an
     # INTERNALERROR FileNotFoundError.  Two decisions from one condition.
     no_artefacts = produces_no_report(config.option)
@@ -882,6 +1189,7 @@ def pytest_configure(config) -> None:
         # Set the correct dest, via @tryfirst so it lands BEFORE allure runs.
         config.option.allure_report_dir = alluredir
     config.stash[_allure_dir_key] = alluredir
+    _add_test_case_link_pattern(config.option)
 
     # HTML
     try:
@@ -889,6 +1197,12 @@ def pytest_configure(config) -> None:
     except ValueError:
         logger.warning("pytest-html not installed — HTML report will not be generated")
     else:
+        # One file, assets inlined.  Set here, not as ``--self-contained-html``
+        # in pytest.ini: a plugin's option in addopts is unknown to every run
+        # that disables the plugin (``-p no:html``), and that run dies on
+        # argument parsing.  pytest-html reads it in its own pytest_configure,
+        # which runs after this one.
+        config.option.self_contained_html = True
         if not html_path and not no_artefacts:
             config.option.htmlpath = str(
                 reports_dir / ("report.html" if per_run else f"report_{timestamp}.html")
@@ -913,7 +1227,7 @@ def pytest_configure(config) -> None:
 @pytest.hookimpl(optionalhook=True)
 def pytest_configure_node(node) -> None:
     """pytest-xdist: hand each worker the controller's run timestamp so every
-    process writes into the SAME ``reports/run_<ts>/`` (and the same
+    process writes into the SAME ``reports/run_<ts>_<env>/`` (and the same
     ``allure_<ts>/`` in flat mode).  Without this each worker computes its own
     second-granularity timestamp and the allure results scatter into a separate
     folder from the controller's HTML report."""
@@ -1137,7 +1451,7 @@ def produces_no_report(option) -> bool:
     ``--collect-only``, ``--setup-plan``, ``--fixtures`` and
     ``--fixtures-per-test`` all print and return: no test body runs, so no HTML
     report, no Allure result and no screenshot is ever produced.  Creating
-    ``reports/run_<ts>/`` for them left an empty directory behind on every
+    ``reports/run_<ts>_<env>/`` for them left an empty directory behind on every
     invocation.
 
     ``--setup-only`` is deliberately EXCLUDED even though it also never reaches
@@ -1313,11 +1627,12 @@ def pytest_sessionstart(session) -> None:
     test is scheduled — the two properties a fail-fast needs to end the session
     cleanly instead of taking a worker down with it.
     """
-    global _executed_any
+    global _executed_any, _skip_reasons
     # Reset BEFORE any early return — an in-process rerun (PyCharm "rerun
     # failed", VS Code) reuses the module, and a stale True from the previous
     # session would disarm the vacuous-run guard exactly once.
     _executed_any = False
+    _skip_reasons = []
 
     config = session.config
 
@@ -1508,6 +1823,12 @@ def settings(request, env_config) -> Settings:
     if "APP_VERSION" in env_config:
         overrides["app_version"] = env_config["APP_VERSION"]
 
+    # Carry the SELECTED environment into Settings, so the directories a run
+    # owns — profile, downloads, reports — can name it and two environments can
+    # run at once.  ``or ""`` because the doubles in tests/unit answer None for
+    # an option they were not given, and ``env_name`` is a ``str`` field.
+    overrides["env_name"] = request.config.getoption("--env") or ""
+
     browser_cli = request.config.getoption("--browser") or []
     if browser_cli:
         # First listed browser wins — matches pytest-playwright behaviour
@@ -1579,7 +1900,7 @@ def browser_type_launch_args(settings: Settings) -> dict:
 
 
 @pytest.fixture(scope="function")
-def browser_context_args(browser_context_args: dict, settings: Settings) -> dict:
+def browser_context_args(browser_context_args: dict, settings: Settings, request) -> dict:
     """Layer Settings-driven context args on top of pytest-playwright defaults."""
     args = dict(browser_context_args)
     args.update(build_context_args(settings))
@@ -1588,6 +1909,16 @@ def browser_context_args(browser_context_args: dict, settings: Settings) -> dict
     # viewport inherited from pytest-playwright's defaults / a --device.
     if args.get("no_viewport"):
         args.pop("viewport", None)
+    # ``@pytest.mark.no_video``: record nothing for this test, whatever
+    # ``--video`` says.  pytest-playwright turns recording on by putting
+    # ``record_video_dir`` into THIS dict, and both context paths read it (the
+    # plugin's ``new_context`` and the persistent ``launch_persistent_context``),
+    # so dropping it here covers both.  A recording is encoded when its page
+    # closes, and the frames of a page that sat unchanged for minutes are
+    # filled in then — a long test with nothing to watch pays that at teardown.
+    if request.node.get_closest_marker("no_video"):
+        args.pop("record_video_dir", None)
+        args.pop("record_video_size", None)
     return args
 
 
@@ -1650,36 +1981,50 @@ def _prepare_persistent_context(ctx, artifacts_recorder, video_option: str = "of
     ``did_finish_test`` runs in the recorder fixture's own teardown, so the
     keep-or-delete decision needs nothing from us.
 
-    ORDER IS LOAD-BEARING.  ``on_did_create_browser_context`` starts the trace and
-    subscribes to ``context.on("page")``, so the page handed to the test must be
-    created AFTER it: that puts the page in the recorder's list (its video is
-    saved) and records the ``newPage`` action in the trace, exactly as on the
-    ephemeral path.  A profile also restores its previous tabs; they are closed
-    afterwards so the test still sees exactly one, and so the tab it drives is the
-    one being recorded.
-    Returns ``(pages, discard)``: every page whose video belongs to this test,
+    ``on_did_create_browser_context`` runs FIRST, before anything is done to the
+    context: it starts the trace, so every action the test takes is recorded.
+
+    The test then DRIVES THE PAGE THE BROWSER ALREADY HAS rather than opening one
+    of its own.  ``launch_persistent_context`` always brings up a blank tab, and a
+    profile may restore more; adding a page on top of them made a headed run flash
+    a second tab and close the first, which is visible on every start and confusing
+    to watch.  Recording survives the switch: ``record_video_dir`` is a CONTEXT
+    option, so the browser's own first tab is filmed like any other, and tracing is
+    per-context and covers pages that predate ``tracing.start``.  What is lost is
+    the ``newPage`` entry in the trace — an event, not evidence.  A blank tab is
+    preferred over a restored one so the trace does not open on some URL from a
+    previous session; the remaining tabs are closed, so the test still sees exactly
+    one and it is the one being recorded.
+
+    Returns ``(recorded, discard)``: every page whose video belongs to this test,
     and the video files of the restored tabs, which do not.
     """
     artifacts_recorder.on_did_create_browser_context(ctx)
 
-    # A profile restores its previous tabs.  They record a stub video of their
-    # own before we close them, so resolve those paths first and hand them back
-    # to be deleted — nothing else ever would.
-    restored = list(ctx.pages)
-    discard = [p for p in (_resolve_video_path(pg, video_option) for pg in restored) if p]
+    existing = list(ctx.pages)
+    kept = next((pg for pg in existing if pg.url in ("", "about:blank")), None)
+    if kept is None:
+        # Either the profile restored only real tabs, or — theoretically — the
+        # launch produced none at all; both leave us needing one we can drive.
+        kept = existing[0] if existing else ctx.new_page()
 
-    pages = [ctx.new_page()]
+    # The tabs we are about to close record a stub video of their own, so resolve
+    # those paths first and hand them back to be deleted — nothing else ever would.
+    doomed = [pg for pg in existing if pg is not kept]
+    discard = [p for p in (_resolve_video_path(pg, video_option) for pg in doomed) if p]
+
+    recorded = [kept]
     # Anything the TEST opens later (a target=_blank link, the window/tab
     # helpers) is a page whose recording belongs to this test just as much as
     # the first one's.  Tracking them here is what lets every video be saved,
     # instead of only ctx.pages[0]'s.
-    # A lambda, not ``pages.append``: Playwright tags its handlers with an
+    # A lambda, not ``recorded.append``: Playwright tags its handlers with an
     # attribute, and a builtin method has no ``__dict__`` to take one.
-    ctx.on("page", lambda pg: pages.append(pg))
+    ctx.on("page", lambda pg: recorded.append(pg))
 
-    for extra in restored:
+    for extra in doomed:
         extra.close()
-    return pages, discard
+    return recorded, discard
 
 
 def _resolve_video_path(page, video_option: str) -> "Path | None":
@@ -1774,10 +2119,10 @@ def _save_persistent_video(
         logger.warning("Video was expected at %s but is not there", src)
         return
     dest = Path(output_path) / name
-    # This is the LAST statement of the fixture's teardown, so raising here can
-    # mask nothing — it can only turn a green test red over a diagnostic copy.
-    # A full disk, a read-only reports/ mount or a Windows MAX_PATH overrun are
-    # all realistic on CI, and none of them is the test's fault.
+    # Raising here would skip the discarded-video cleanup and the teardown
+    # timing line that follow it, and turn a green test red over a diagnostic
+    # copy.  A full disk, a read-only reports/ mount or a Windows MAX_PATH
+    # overrun are all realistic on CI, and none of them is the test's fault.
     try:
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, dest)
@@ -1843,7 +2188,19 @@ def context(
         # Stored preferences beat the launch flags in a persistent profile, so
         # the "Save password? / Save card?" bubbles come back unless the profile
         # itself says no.  They cover the bottom of the page and eat clicks.
-        silence_profile_prompts(profile)
+        # The download folder rides along: a download Playwright intercepts goes
+        # to ``downloads_path`` anyway, but one Chrome handles itself would
+        # otherwise land in the machine's Downloads folder.
+        silence_profile_prompts(profile, settings.downloads_dir(_REPO_ROOT))
+
+    # ``no_video`` already dropped ``record_video_dir`` in ``browser_context_args``;
+    # "off" here keeps the video-path helpers from warning that a requested
+    # recording is missing.  Computed BEFORE the launch, so nothing but the
+    # guarded call below sits between the launch and its ``try``.
+    video_option = (
+        "off" if request.node.get_closest_marker("no_video")
+        else request.config.getoption("--video")
+    )
 
     logger.info("Persistent browser profile: %s", profile)
     ctx = browser_type.launch_persistent_context(str(profile), **args)
@@ -1852,9 +2209,8 @@ def context(
     # context: the profile directory is per-worker and REUSED by every later test
     # in that worker, so one escaped exception here would hold the lockfile and
     # fail every subsequent launch with "profile is already in use".
-    video_option = request.config.getoption("--video")
     try:
-        pages, discard = _prepare_persistent_context(
+        recorded, discard = _prepare_persistent_context(
             ctx, _artifacts_recorder, video_option
         )
     except BaseException:
@@ -1873,10 +2229,12 @@ def context(
         # report blamed the framework instead of the SUT.  A second close on an
         # already-closed context is a no-op, so this ordering costs nothing.
         # Resolve every page's video path while the context is still alive —
-        # after the close there is no connection left to ask. ``pages`` holds the
-        # one we made plus anything the TEST opened, so a multi-tab flow keeps
-        # all of its recordings instead of only the first.
-        video_srcs = [_resolve_video_path(pg, video_option) for pg in pages]
+        # after the close there is no connection left to ask. ``recorded`` holds
+        # the browser's own first tab, kept for the test, plus anything the TEST
+        # opened, so a multi-tab flow keeps all of its recordings instead of only
+        # the first.
+        video_srcs = [_resolve_video_path(pg, video_option) for pg in recorded]
+        teardown_marks = [("start", time.monotonic())]
 
         try:
             _artifacts_recorder.on_will_close_browser_context(ctx)
@@ -1886,6 +2244,7 @@ def context(
                 "context was already gone at teardown.", exc_info=True,
             )
         finally:
+            teardown_marks.append(("trace", time.monotonic()))
             try:
                 # Mandatory: without it the profile's lockfile outlives the run
                 # and the next launch fails with "profile is already in use".
@@ -1893,8 +2252,25 @@ def context(
                 # re-raises a transport or driver failure, and the video copy
                 # below must not be lost to that — the recording is often the
                 # only evidence of what went wrong.
+                #
+                # Tabs first, and only AFTER the recorder above has taken its
+                # screenshot and stopped the trace on the live page: with an app
+                # still loaded, closing the context took ~31 s on a remote SUT,
+                # against under a second with the tab closed beforehand.
+                # ``page.close()`` does not run ``beforeunload`` by default, so no
+                # "leave this page?" dialog can block it.
+                for open_page in ctx.pages:
+                    try:
+                        open_page.close()
+                    except Exception:
+                        logger.debug("A tab was already gone at teardown", exc_info=True)
+                teardown_marks.append(("tabs", time.monotonic()))
                 ctx.close()
+                teardown_marks.append(("context", time.monotonic()))
             except Exception:
+                # Marked here too, or the whole failed close is charged to the
+                # "video" step below — the slow phase this line exists to name.
+                teardown_marks.append(("close failed", time.monotonic()))
                 logger.warning(
                     "Could not close the persistent context — the profile lock "
                     "may survive this run.", exc_info=True,
@@ -1904,6 +2280,13 @@ def context(
                     video_srcs, video_option, output_path, request.node
                 )
                 _discard_videos(discard)
+                teardown_marks.append(("video", time.monotonic()))
+                # One line per test, so a slow teardown names its own phase in
+                # test.log instead of reading as silence before the next launch.
+                logger.info("Context teardown: %s", ", ".join(
+                    f"{name} {at - before:.1f}s"
+                    for (_, before), (name, at) in zip(teardown_marks, teardown_marks[1:])
+                ))
 
 
 @pytest.fixture(scope="function")
@@ -1911,15 +2294,15 @@ def page(context, settings: Settings) -> _PlaywrightPage:
     """The test's page, with our console-log buffer attached.
 
     Sourced from the ``context`` fixture above rather than pytest-playwright's
-    own ``page``.  On the persistent-profile path that hands the test the page
-    ``_prepare_persistent_context`` created — the one the artefact recorder is
-    tracking, so its ``newPage`` lands in the trace and it is in the list whose
-    videos ``_save_persistent_videos`` later writes by hand (the recorder's own
-    ``video.save_as`` cannot: closing a persistent context ends the browser
-    process, which is why ``_resolve_video_path`` resolves the path first).  The
-    blank page ``launch_persistent_context`` opens, and any tabs the profile
-    restores, are CLOSED there; taking pytest-playwright's own ``page`` would
-    add a second tab and drive one you are not watching.
+    own ``page``.  On the persistent-profile path that hands the test the single
+    tab ``_prepare_persistent_context`` left standing — the browser's own first
+    page, kept rather than replaced so a headed run shows one tab from the start,
+    and the one in the list whose videos ``_save_persistent_videos`` later writes
+    by hand (the recorder's own ``video.save_as`` cannot: closing a persistent
+    context ends the browser process, which is why ``_resolve_video_path``
+    resolves the path first).  Any tabs the profile restored are CLOSED there;
+    taking pytest-playwright's own ``page`` would add a second tab and drive one
+    you are not watching.
 
     Console messages are not retained by Playwright after-the-fact, so the
     listener is registered once per test here; the failure hook later drains the
@@ -2011,6 +2394,44 @@ def customer_with_one_item_in_cart(customer_with_empty_cart) -> "CartPage":
 
 # ── Hooks ────────────────────────────────────────────────────
 
+# Cap on one logged assertion explanation: a comparison of two 300-row lists
+# would otherwise put a page of repr into test.log for a PASS.
+_ASSERT_LOG_LIMIT = 2000
+_WHERE_LINE = re.compile(r"\+\s+(where|and)\s")
+
+
+def pytest_assertion_pass(item: Item, lineno: int, orig: str, expl: str) -> None:
+    """Write every PASSING ``assert`` to the log with the values it compared.
+
+    A failing assertion already reaches the report; a passing one leaves no
+    trace, so a green run could not show WHAT was compared — the values a later
+    failure is diffed against. Needs ``enable_assertion_pass_hook`` in
+    pytest.ini (and fires only in assert-rewritten modules: tests, conftests).
+
+    Only the first line of *expl* (the compared values) and its ``+  where``
+    lines are kept.  The rest is ``pytest_assertrepr_compare`` output written
+    for a FAILURE, and pytest hands it over on a pass too: a passing
+    ``'zz' not in 'abc def'`` arrives with "'zz' is contained here: abc def",
+    which logged as a statement of fact is simply false, and every passing
+    ``==`` on a collection drags its "Full diff" along.
+
+    Browser-free ``framework`` tests are skipped: their asserts compare the
+    framework's own output (often a whole ``caplog.text``), not values read
+    from the SUT, so logging them only floods the console of ``-m framework``.
+    """
+    if item.get_closest_marker("framework"):
+        return
+    lines = expl.splitlines()
+    # ``+  where …`` / ``+  and …`` only: a "Full diff" (-vv) marks its lines
+    # with ``+`` too, and ``+     40.0,`` would read as an explanation.
+    kept = lines[:1] + [line for line in lines[1:] if _WHERE_LINE.match(line.lstrip())]
+    # Only each line's indentation goes: whitespace INSIDE a line is part of the
+    # compared values, and collapsing it would log 'a  b' as 'a b'.
+    detail = " ".join(line.strip() for line in kept)
+    if len(detail) > _ASSERT_LOG_LIMIT:
+        detail = detail[:_ASSERT_LOG_LIMIT] + " …"
+    logger.info("ASSERT OK %s (line %d): %s  =>  %s", item.nodeid, lineno, orig, detail)
+
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item: Item, call: CallInfo) -> Generator[None, None, None]:
@@ -2031,6 +2452,14 @@ def pytest_runtest_makereport(item: Item, call: CallInfo) -> Generator[None, Non
     # artifacts if pytest ever added a phase). Reduced to the real gate.
     if not report.failed:
         return
+
+    # The failure in test.log too, not only in the report: the phase and the
+    # attempt number (pytest-rerunfailures' ``execution_count``) say which of a
+    # retried test's runs this is, right beside the action trail that led to it.
+    logger.error(
+        "FAILED %s (%s, attempt %d):\n%s",
+        item.nodeid, report.when, getattr(item, "execution_count", 1), report.longreprtext,
+    )
 
     if not get_settings().screenshot_on_failure:
         return
@@ -2073,18 +2502,61 @@ def _is_xdist_controller(config) -> bool:
 # ``pytest_runtest_logreport`` receives no ``config``.
 _executed_any = False
 
+# Every DISTINCT ``pytest.skip(...)`` message seen this session (setup-phase
+# skips only — see ``pytest_runtest_logreport``): a run that skips hundreds of
+# tests for the same reason stores it once.  Read ONLY by the vacuous-run branch
+# of ``pytest_sessionfinish`` below, which prints the first ``_SKIP_REASONS_CAP``
+# and counts the rest.
+_skip_reasons: list[str] = []
+_SKIP_REASONS_CAP = 8
+
+
+def _skip_reason_text(report) -> str:
+    """The human-readable message a ``pytest.skip("...")`` call passed in,
+    stripped of pytest's own "Skipped: " prefix — '' when the report carries
+    no parseable reason (a skip raised some other way).
+
+    ``xfail(run=False)`` also reaches here as a setup-phase "skip", but its
+    ``longrepr`` is the full exception repr — a multi-line traceback — so it is
+    named by its ``wasxfail`` text instead of being stringified."""
+    wasxfail = getattr(report, "wasxfail", None)
+    if wasxfail is not None:
+        return f"xfail(run=False): {wasxfail}".strip().removesuffix(":")
+    longrepr = getattr(report, "longrepr", None)
+    if isinstance(longrepr, tuple) and len(longrepr) == 3:
+        reason = str(longrepr[2])
+    elif isinstance(longrepr, str):
+        reason = longrepr
+    else:
+        return ""
+    if reason.startswith("Skipped: "):
+        reason = reason[len("Skipped: "):]
+    return reason.strip()
+
 
 def pytest_runtest_logreport(report) -> None:
-    """Record that at least one test reached its BODY.
+    """Record that at least one test reached its BODY, and collect WHY the
+    ones that did not were skipped.
 
     The ``call`` phase exists only for tests that survived setup, so a test
     skipped at a fixture never produces one.  Under xdist the workers' reports
     are forwarded to the CONTROLLER, which is where the exit status is decided,
-    so the same counter serves both run shapes.
+    so the same counters serve both run shapes.
+
+    The skip-reason capture exists so a fully-skipped run's own
+    ``pytest_sessionfinish`` error names the precondition that actually fired
+    (``TEST_ADMIN_PASSWORD is not set``, a v2-only test on a v1 environment …)
+    instead of always guessing ``TEST_PASSWORD`` — a run skipped for an
+    unrelated reason used to print that same guess and send the reader after
+    the wrong variable.
     """
     global _executed_any
     if report.when == "call":
         _executed_any = True
+    if report.when == "setup" and getattr(report, "skipped", False):
+        reason = _skip_reason_text(report)
+        if reason and reason not in _skip_reasons:
+            _skip_reasons.append(reason)
 
 
 def _is_vacuous_run(session, exitstatus) -> bool:
@@ -2197,13 +2669,29 @@ def pytest_sessionfinish(session, exitstatus) -> None:
         # (missing secret, incoherent selection).  Same code the SUT pre-flight
         # uses, so CI reads 4 as "you started this wrong" and 1 as "the SUT broke".
         session.exitstatus = pytest.ExitCode.USAGE_ERROR
+        # ``_skip_reasons`` names the ACTUAL gate(s) that fired this run —
+        # every distinct ``pytest.skip("...")`` message seen, not a guess.
+        # Falls back to the historical "usual cause" line only when nothing
+        # was captured (e.g. every skip was raised without a message).
+        if _skip_reasons:
+            # Capped when PRINTED, not when collected, so the overflow can be
+            # counted rather than silently dropped.
+            reasons = "\n  - ".join(_skip_reasons[:_SKIP_REASONS_CAP])
+            hidden = len(_skip_reasons) - _SKIP_REASONS_CAP
+            more = f"\n  … and {hidden} more distinct reason(s)" if hidden > 0 else ""
+            cause_line = f"Skip reason(s) reported this run:\n  - {reasons}{more}"
+        else:
+            cause_line = (
+                "Usual cause: TEST_PASSWORD is not set (or was renamed / scoped "
+                "away from a fork on CI); see RUNNING.md section 1.4."
+            )
         logger.error(
             "%d test(s) were collected but NONE executed — every one was skipped. "
             "Exiting %d (USAGE_ERROR) instead of 0, so this cannot pass for a green "
-            "build. Usual cause: TEST_PASSWORD is not set (or was renamed / scoped "
-            "away from a fork on CI); see RUNNING.md section 1.4.",
+            "build. %s",
             session.testscollected,
             int(pytest.ExitCode.USAGE_ERROR),
+            cause_line,
         )
 
 

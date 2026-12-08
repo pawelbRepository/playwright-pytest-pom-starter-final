@@ -583,6 +583,129 @@ class TestOutcomeLogging:
         assert chr(10) not in failed[0].getMessage()
         assert "Call log" not in failed[0].getMessage()
 
+    @allure.story("A wait_for that times out is an answer, logged at DEBUG, not a WARNING")
+    @pytest.mark.regression
+    def test_failed_wait_for_logs_at_debug(self):
+        import logging
+
+        al.enable_action_logging()
+        records, lg, handler, previous_level = self._capture()
+        try:
+            def has_optional_banner():        # a page object asking a question
+                loc = _FakeLocator("div.banner")
+                al.named(loc, "banner")
+                try:
+                    al.Locator.wait_for(loc, state="visible")
+                except Exception:
+                    pass                      # "not there" is the answer it asked for
+            has_optional_banner()
+        finally:
+            lg.removeHandler(handler)
+            lg.setLevel(previous_level)
+
+        failed = [r for r in records if "FAILED after" in r.getMessage()]
+        assert len(failed) == 1
+        assert failed[0].levelno == logging.DEBUG
+        assert failed[0].funcName == "has_optional_banner"
+        assert "Locate [banner]" in failed[0].getMessage()
+
+    @allure.story("The list reads a column is read through are in the read trail")
+    @pytest.mark.regression
+    def test_list_reads_are_wrapped(self):
+        import os
+
+        if os.environ.get("PYTEST_XDIST_WORKER"):
+            pytest.skip("read trail is auto-suppressed on xdist workers by design")
+        al.enable_action_logging()
+        for name in ("all_inner_texts", "all_text_contents", "inner_text", "count"):
+            assert getattr(getattr(al.Locator, name), "_fw_read_logged", False), (
+                f"Locator.{name} is not read-logged — missing from the _wrap_read set"
+            )
+
+    @allure.story("A list read masks every value the way a single read would")
+    @pytest.mark.regression
+    def test_list_read_never_logs_a_sensitive_value_verbatim(self):
+        import os
+
+        if os.environ.get("PYTEST_XDIST_WORKER"):
+            pytest.skip("read trail is auto-suppressed on xdist workers by design")
+        al.enable_action_logging()
+
+        class _PasswordCells:
+            class _Impl:
+                _selector = "td.password-cell"
+
+                def all_inner_texts(self):
+                    return ["hunter2-secret", "s3cr3t"]
+
+            _sync = staticmethod(lambda result: result)
+
+            @property
+            def _impl_obj(self):
+                return self._Impl()
+
+        records, lg, handler, previous_level = self._capture()
+        try:
+            loc = _PasswordCells()
+            al.named(loc, "password cells")
+            assert al.Locator.all_inner_texts(loc) == ["hunter2-secret", "s3cr3t"]
+        finally:
+            lg.removeHandler(handler)
+            lg.setLevel(previous_level)
+
+        reads = [r.getMessage() for r in records if "Read texts" in r.getMessage()]
+        assert len(reads) == 1, reads
+        # Masked (FW_LOG_LOCATE_VALUES on) or redacted to lengths (off) — either
+        # way the caller still gets the real list, and the log never shows it.
+        assert "hunter2-secret" not in reads[0] and "s3cr3t" not in reads[0], reads[0]
+
+    @allure.story("The read trail's Allure steps follow FW_ALLURE_READ_STEPS per call")
+    @pytest.mark.regression
+    def test_read_steps_knob_is_read_per_call(self):
+        # ``reader_step`` reads the knob per call; the read trail used to freeze
+        # it at install, so after an override the two disagreed.
+        import os
+
+        import allure_commons
+
+        if os.environ.get("PYTEST_XDIST_WORKER"):
+            pytest.skip("read trail is auto-suppressed on xdist workers by design")
+        al.enable_action_logging()
+
+        class _Cells:
+            class _Impl:
+                _selector = "td.name"
+
+                def all_inner_texts(self):
+                    return ["Bagel"]
+
+            _sync = staticmethod(lambda result: result)
+
+            @property
+            def _impl_obj(self):
+                return self._Impl()
+
+        class _Recorder:
+            titles: list[str] = []
+
+            @allure_commons.hookimpl
+            def start_step(self, uuid, title, params):
+                self.titles.append(title)
+
+        recorder = _Recorder()
+        allure_commons.plugin_manager.register(recorder)
+        try:
+            override_settings(Settings(allure_read_steps=False))
+            al.Locator.all_inner_texts(_Cells())
+            silent = list(recorder.titles)
+            override_settings(Settings(allure_read_steps=True))
+            al.Locator.all_inner_texts(_Cells())
+        finally:
+            allure_commons.plugin_manager.unregister(recorder)
+            reset_settings()
+        assert silent == [], f"knob off, yet the read reached the report: {silent}"
+        assert len(recorder.titles) == 1 and recorder.titles[0].startswith("Read texts"), recorder.titles
+
     @allure.story("A broken failure log cannot replace the real failure")
     @pytest.mark.regression
     def test_logging_the_failure_never_masks_it(self, monkeypatch):

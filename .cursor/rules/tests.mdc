@@ -1,0 +1,130 @@
+---
+description: Test conventions — scenarios over presence checks, cleanup, markers, Allure, gating
+globs: tests/**/*.py
+alwaysApply: false
+---
+
+# Tests
+
+`05-layer-contract` applies first: a test asserts on **values** returned by
+page objects and workflows — no `expect(...)`, no `.locator(...)`, no
+`get_by_*`. That list is scoped to `tests/e2e/`: `tests/conftest.py` wires the
+framework, `tests/unit/` drives Playwright doubles, and the top-level
+`tests/test_*.py` guards parse source — all three break it legitimately.
+
+## Write scenarios, not presence checks
+
+A test earns its place by proving a **user-visible effect** — something was
+ordered, changed, blocked, filtered or exported — then read back from a
+**second surface** to prove it stuck: the placed order in **My orders**
+(`test_new_order_appears_in_history_after_checkout`), a blocked customer
+refused at sign-in (`test_blocked_customer_cannot_log_in`), the CSV export
+against the order table (`test_orders_csv_export_matches_the_order_history`).
+
+Three shapes to refuse outright. `tests/test_assertion_strength.py` fails
+them and the post-edit hook reports them as you type:
+
+```python
+# 1. PRESENCE ONLY — passes on a button wired to nothing.
+def test_wishlist_button_present(product):
+    assert product.wishlist_button.count() > 0
+
+# 2. TAUTOLOGY — both sides are the same reading; it cannot fail.
+def test_cart_total(cart):
+    assert cart.get_total_value() == cart.get_total_value()
+
+# 3. NO ASSERTION — it cannot fail.
+def test_open_orders(catalog):
+    catalog.navbar.open_orders()
+```
+
+What to write instead — one scenario, several `allure.step` blocks:
+
+```python
+with allure.step("Add 2× Wireless Mouse and note the total"):   ...
+with allure.step("Sign out and back in"):                       ...
+with allure.step("The cart kept the line and the total"):
+    assert cart.get_row_quantity(SKU_WIRELESS_MOUSE) == 2        # the effect
+    assert cart.get_total_value() == captured_total              # against a value read before
+```
+
+Before writing an assertion:
+
+- **Could it fail?** If no realistic defect makes it red, delete it.
+- **Is the other side independent?** A value you supplied, one captured
+  *before* the action, or the same record read from another surface — never a
+  second reading of the same object.
+- **Absolute over relative.** `count == 2` catches an off-by-one reader;
+  `count == before + 1` reads the same wrong number twice and stays green —
+  that is the v2 review canary.
+- **Did you use the control, or only look at it?** Clicking Export and reading
+  the file is a test; asserting the button exists is not.
+- A weak inequality, an action + reset that lands back on the baseline, a count
+  of shared data under `-n`: CONTRIBUTING.md §5, "An assertion that can fail".
+
+**No raw timeout literal in a test** — `tests/test_named_timeout_tiers.py`
+scans `tests/e2e` too. Omit the argument; readers already default to a tier.
+
+## Cleanup
+
+A test that mutates shared state registers its cleanup with
+`request.addfinalizer(...)` **on the line right before the mutation** (or once
+the record it removes is named), idempotent and checking the state itself —
+`test_blocked_customer_cannot_log_in`, `test_admin_can_create_product`. Not
+`try/finally`: an exception raised in a `finally` replaces the one in flight,
+so a failing cleanup becomes the reported verdict (Allure: **broken**), while a
+finalizer's failure is a separate teardown error and the test's own assertion
+stays the verdict.
+
+- A cleanup that must run **mid-test** goes in a `finally`, with the tidy-up —
+  never a step the test asserts on — inside `with contextlib.suppress(Exception):`.
+- **No `except` in a test body.** Catching an exception turns a real failure
+  into a green run, the same defect class as an assertion that cannot fail.
+- **`destructive` with no cleanup** is right in exactly two cases: something
+  re-establishes the baseline before the next reader (`customer_with_empty_cart`,
+  `customer_with_empty_wishlist`), or nothing can undo the mutation.
+
+INTENTIONAL_DECISIONS.shared.md §14 holds the reasoning and the measurement.
+
+## Markers
+
+**Axis 1 — run marker (guard).** At least one of `smoke` / `regression` on every
+`tests/e2e` test, or no `-m` selection runs it (`tests/test_marker_taxonomy.py`).
+
+**Axis 2 — parallelism.** Optional, and it states a fact:
+
+- `@pytest.mark.destructive` — mutates state another test can observe (a
+  seeded user, product, category, order, or the cart or wishlist of a seeded
+  customer). Runs in the serial phase; pair it with a cleanup per the section
+  above.
+- `@pytest.mark.parallel_safe` — mutates only entities it created
+  (`unique_sku`, `unique_email`, `unique_slug`).
+- **No axis-2 marker** — read-only. `parallel_safe` is not a synonym for "safe".
+
+A collection hook warns when a test name has a mutation verb and neither
+`destructive` nor `parallel_safe`. Version filters: `v2` (deselected on v1), `v1_only`. `no_video`
+skips the recording for a test whose page shows nothing for a long time.
+
+## Allure
+
+Class: `@allure.epic("ShopMock")` + `@allure.feature("<area>")`.
+Method: `@allure.story("<the effect, as a sentence>")` + exactly one
+`@allure.severity(...)` (CONTRIBUTING.md §5: severity is the blast radius of a
+FAILURE, not the polarity of the test).
+
+A test that automates a case in `test-cases/` carries
+`@allure.testcase("SM-TC-NNN")`, and the case's **Automated by:** line names
+the test — both or neither, one test per case. The id alone, never a URL: the
+`tms` link pattern conftest hands allure-pytest builds the link. `tests/test_test_case_corpus.py`
+fails when the two disagree or the case's Suite / Mutates / Version contradict
+the markers.
+
+## Gating and fixtures
+
+- Reuse the fixtures: `env`, `v2_env` (skips off v2), `require_admin_credentials`,
+  `logged_in_catalog`, `customer_with_empty_cart`, `customer_with_one_item_in_cart`,
+  `customer_with_empty_wishlist`, `admin_at_dashboard`. Do not re-implement
+  sign-in plumbing.
+- `tests/unit` and the guards are opt-in: `pytest -m framework` or a path.
+  `-m unit` selects nothing.
+- A new environment variable goes through `Settings` (`FW_*`), never `os.getenv`.

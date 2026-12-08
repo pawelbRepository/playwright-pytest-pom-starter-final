@@ -21,7 +21,7 @@ from core.page_factory import PageFactory
 from pages.components.customer_navbar import CustomerNavbar
 from pages.components.flash_messages import FlashMessages
 from utils.money import parse_money
-from infrastructure.action_logging import named
+from infrastructure.action_logging import named, reader_step
 from utils.selector_escape import xpath_literal
 
 # Navigation targets: imported lazily INSIDE the methods that return them
@@ -117,6 +117,10 @@ class CartPage(BasePage):
         # signal independent of cart contents.
         return self._title.is_visible()
 
+    def wait_until_loaded(self) -> "CartPage":
+        expect(self._title).to_be_visible()
+        return self
+
     def is_empty(self) -> bool:
         """True iff the cart shows its empty-state placeholder.
 
@@ -130,12 +134,12 @@ class CartPage(BasePage):
         return self._row_for_sku(sku).count() > 0
 
     # ── Per-row reads ────────────────────────────────────────
-    @allure.step("Get cart row quantity for SKU")
+    @reader_step("Get cart row quantity for SKU")
     def get_row_quantity(self, sku: str) -> int:
         qty_input = self._row_for_sku(sku).locator(self._row_quantity_input_css)
         return int(qty_input.input_value() or "0")
 
-    @allure.step("Get cart row subtotal for SKU")
+    @reader_step("Get cart row subtotal for SKU")
     def get_row_subtotal_value(self, sku: str) -> Decimal:
         cell = self._row_for_sku(sku).locator(self._row_subtotal_css)
         return parse_money(cell.inner_text())
@@ -211,13 +215,13 @@ class CartPage(BasePage):
         return self
 
     # ── Summary reads ────────────────────────────────────────
-    @allure.step("Get cart item count (from summary)")
+    @reader_step("Get cart item count (from summary)")
     def get_item_count(self) -> int:
         if self.is_empty():
             return 0
         return int(self._summary_items.inner_text().strip())
 
-    @allure.step("Get cart total (from summary)")
+    @reader_step("Get cart total (from summary)")
     def get_total_value(self) -> Decimal:
         if self.is_empty():
             return Decimal("0.00")
@@ -233,7 +237,7 @@ class CartPage(BasePage):
         self._checkout_button.click()
         checkout = PageFactory.create(CheckoutPage, self.page)
         self.page.wait_for_url(f"**{checkout.PATH}")
-        return checkout
+        return checkout.wait_until_loaded()
 
     @allure.step("Click checkout (raw, UNSYNCED)")
     def click_checkout_unsynced(self) -> None:
@@ -257,4 +261,4 @@ class CartPage(BasePage):
         self._continue_shopping_button.click()
         catalog = PageFactory.create(CatalogPage, self.page)
         self.page.wait_for_url(f"**{catalog.PATH}")
-        return catalog
+        return catalog.wait_until_loaded()

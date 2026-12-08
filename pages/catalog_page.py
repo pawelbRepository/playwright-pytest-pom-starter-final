@@ -12,13 +12,13 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import allure
-from playwright.sync_api import Locator, Page
+from playwright.sync_api import Locator, Page, expect
 
 from core.base_page import BasePage
 from core.page_factory import PageFactory
 from pages.components.customer_navbar import CustomerNavbar
 from pages.components.flash_messages import FlashMessages
-from infrastructure.action_logging import named
+from infrastructure.action_logging import named, reader_step
 from utils.selector_escape import css_string
 
 # Navigation targets: imported lazily INSIDE the methods that return them
@@ -74,13 +74,17 @@ class CatalogPage(BasePage):
     def is_page_loaded(self) -> bool:
         return self._title.is_visible()
 
+    def wait_until_loaded(self) -> "CatalogPage":
+        expect(self._title).to_be_visible()
+        return self
+
     # ── Queries ──────────────────────────────────────────────
-    @allure.step("Get visible product count from catalog")
+    @reader_step("Get visible product count from catalog")
     def get_visible_product_count(self) -> int:
         """Return the number from 'N products' in the page header."""
         return int(self._count.inner_text().strip().split()[0])
 
-    @allure.step("Get all visible SKUs from catalog")
+    @reader_step("Get all visible SKUs from catalog")
     def get_visible_skus(self) -> list[str]:
         """Return every ``data-sku`` value from the grid, in DOM order.
 
@@ -111,4 +115,4 @@ class CatalogPage(BasePage):
         view.scroll_into_view_if_needed()
         view.click()
         self.page.wait_for_url("**/product/**")
-        return PageFactory.create(ProductPage, self.page)
+        return PageFactory.create(ProductPage, self.page).wait_until_loaded()

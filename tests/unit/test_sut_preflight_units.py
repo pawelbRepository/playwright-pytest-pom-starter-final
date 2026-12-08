@@ -179,7 +179,7 @@ class TestNoReportFolderForListings:
         before = {d.name for d in reports.iterdir() if d.is_dir()}
         run = subprocess.run(
             [sys.executable, "-m", "pytest", "tests/e2e", "--collect-only",
-             "-q", "--no-header", "-p", "no:cacheprovider"],
+             "-q", "--no-header", "-p", "no:cacheprovider", "--env=shopmock_v1"],
             cwd=_REPO_ROOT, capture_output=True, text=True, timeout=300,
         )
         # Assert the run SUCCEEDED before counting.  The first version of this
@@ -190,14 +190,16 @@ class TestNoReportFolderForListings:
             "the listing itself failed:\n" + (run.stdout + run.stderr)[-2000:]
         )
         after = {d.name for d in reports.iterdir() if d.is_dir()}
-        # Set difference, not a count: other pytest processes may be running
-        # concurrently on this machine, and a count would make this flaky.  Only
-        # folders created by an invocation that cannot write an artefact matter,
-        # and a --collect-only run produces exactly none of its own.
-        created = after - before
+        # Set difference, not a count, and only folders named for THIS listing's
+        # environment: other pytest processes may be running concurrently in
+        # this checkout (measured: a v2 run started in the same second and its
+        # run_…_shopmock_v2 folder failed this test).  A --collect-only run
+        # produces exactly none of its own.
+        created = {name for name in after - before if name.endswith("_shopmock_v1")}
         assert not created, (
             "a --collect-only run created reports/ folders, so the "
-            f"produces_no_report gate is not wired to the mkdir: {sorted(created)}"
+            f"produces_no_report gate is not wired to the mkdir: {sorted(created)} "
+            "(unless a concurrent --env=shopmock_v1 run in this checkout made it)"
         )
 
     @allure.story("An ordinary run always gets one")

@@ -359,7 +359,10 @@ def section_multistep_checkout() -> None:
         token = csrf(s, "/checkout/shipping")
         r = s.post(BASE + "/checkout/shipping", data={
             "csrf_token": token,
-            "shipping_full_name": "Test User",
+            # John's full name, as in section_admin_order_transitions: this
+            # order is John's newest until that section runs, and
+            # tests/e2e/test_account.py expects his name on his newest order.
+            "shipping_full_name": "John Doe",
             "shipping_address": "1 Test St",
             "shipping_city": "City",
             "shipping_zip": "12345",
@@ -388,7 +391,8 @@ def section_multistep_checkout() -> None:
 
     with case("review page shows shipping+delivery+payment summary"):
         r = s.get(BASE + "/checkout/review")
-        assert "Test User" in r.text
+        # The address, not the name: "John Doe" is also in the user menu.
+        assert "1 Test St" in r.text
         assert "Express" in r.text or "express" in r.text.lower()
         assert "ending in 4242" in r.text
 
@@ -495,7 +499,9 @@ def section_admin_order_transitions() -> None:
     # walk through checkout fast
     for step, data in [
         ("/checkout/shipping", {
-            "shipping_full_name": "John", "shipping_address": "1 X",
+            # John's full name: tests/e2e/test_account.py reads his newest
+            # order and expects it in the shipping block.
+            "shipping_full_name": "John Doe", "shipping_address": "1 X",
             "shipping_city": "Y", "shipping_zip": "00", "shipping_country": "Z",
             "submit": "Continue to delivery",
         }),
@@ -548,8 +554,12 @@ def section_admin_user_block() -> None:
     print("\n-- admin user block / blocked-login lockout --")
     s = login("admin@shopmock.io", "Admin123!", admin=True)
     r = s.get(BASE + "/admin/users")
+    # Within ONE row: a bare [\s\S]*? runs on past </tr>, so on a database with
+    # registered accounts above jane (newest first) it picked the first row's id
+    # and blocked someone else.
+    in_row = r'(?:(?!</tr>)[\s\S])*?'
     m = re.search(
-        r'data-user-id="(\d+)"[^>]*data-testid="admin-user-row">[\s\S]*?jane@shopmock', r.text)
+        r'data-user-id="(\d+)"[^>]*data-testid="admin-user-row">' + in_row + 'jane@shopmock', r.text)
     assert m, "jane not found in /admin/users"
     user_id = m.group(1)
 
@@ -559,10 +569,10 @@ def section_admin_user_block() -> None:
     # *un*blocks her, and the "blocked jane cannot log in" case fails.
     jane_row_re = re.compile(
         r'data-user-id="' + re.escape(user_id) +
-        r'"[\s\S]*?data-testid="admin-user-(blocked|active)"',
+        r'"' + in_row + r'data-testid="admin-user-(blocked|active)"',
     )
     state_match = jane_row_re.search(r.text)
-    assert state_match, f"could not read jane's block state from /admin/users"
+    assert state_match, "could not read jane's block state from /admin/users"
     if state_match.group(1) == "blocked":
         token = csrf(s, "/admin/users")
         s.post(BASE + f"/admin/users/{user_id}/toggle-block",
@@ -576,10 +586,10 @@ def section_admin_user_block() -> None:
         # any "Blocked" occurrence somewhere else in the page.
         jane_blocked = re.compile(
             r'data-user-id="' + re.escape(user_id) +
-            r'"[\s\S]*?data-testid="admin-user-blocked"',
+            r'"' + in_row + r'data-testid="admin-user-blocked"',
         )
         assert jane_blocked.search(r.text), \
-            f"jane's row does not show blocked badge after toggle"
+            "jane's row does not show blocked badge after toggle"
 
     with case("blocked jane cannot log in"):
         s_jane = requests.Session()
@@ -609,7 +619,7 @@ def section_admin_user_block() -> None:
                    data={"csrf_token": token}, allow_redirects=True)
         jane_active = re.compile(
             r'data-user-id="' + re.escape(user_id) +
-            r'"[\s\S]*?data-testid="admin-user-active">Active',
+            r'"' + in_row + r'data-testid="admin-user-active">Active',
         )
         assert jane_active.search(r.text), \
             "jane's row does not show Active badge after unblock"

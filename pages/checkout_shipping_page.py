@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import allure
-from playwright.sync_api import Locator, Page
+from playwright.sync_api import Locator, Page, expect
 
 from core.base_page import BasePage
 from core.page_factory import PageFactory
@@ -68,6 +68,10 @@ class CheckoutShippingPage(BasePage):
     def is_page_loaded(self) -> bool:
         return self._form.is_visible()
 
+    def wait_until_loaded(self) -> "CheckoutShippingPage":
+        expect(self._form).to_be_visible()
+        return self
+
     @allure.step("Fill shipping form (step 1)")
     def fill_shipping(self, address: ShippingAddress) -> "CheckoutShippingPage":
         self._full_name.fill(address.full_name)
@@ -90,4 +94,4 @@ class CheckoutShippingPage(BasePage):
         self._submit_button.click()
         delivery = PageFactory.create(CheckoutDeliveryPage, self.page)
         self.page.wait_for_url(f"**{delivery.PATH}")
-        return delivery
+        return delivery.wait_until_loaded()

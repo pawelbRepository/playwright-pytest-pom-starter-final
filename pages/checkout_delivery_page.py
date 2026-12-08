@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Literal, TYPE_CHECKING
 
 import allure
-from playwright.sync_api import Locator, Page
+from playwright.sync_api import Locator, Page, expect
 
 from core.base_page import BasePage
 from core.page_factory import PageFactory
@@ -57,6 +57,10 @@ class CheckoutDeliveryPage(BasePage):
     def is_page_loaded(self) -> bool:
         return self._form.is_visible()
 
+    def wait_until_loaded(self) -> "CheckoutDeliveryPage":
+        expect(self._form).to_be_visible()
+        return self
+
     @allure.step("Select delivery method")
     def select_method(self, method: DeliveryMethod = "standard") -> "CheckoutDeliveryPage":
         locator_map = {
@@ -80,4 +84,4 @@ class CheckoutDeliveryPage(BasePage):
         self._submit_button.click()
         payment = PageFactory.create(CheckoutPaymentPage, self.page)
         self.page.wait_for_url(f"**{payment.PATH}")
-        return payment
+        return payment.wait_until_loaded()

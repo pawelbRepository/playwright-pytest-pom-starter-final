@@ -15,6 +15,7 @@ exposes two builders.
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 from pathlib import Path
@@ -23,6 +24,9 @@ from config.settings import Settings, get_settings
 from core.types import Browser
 
 logger = logging.getLogger(__name__)
+
+# Path(__file__) = <repo>/infrastructure/browser_manager.py → parents[1] = <repo>
+_REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 # ── Chromium / Firefox / WebKit launch args ──────────────────
@@ -128,7 +132,7 @@ _CHROMIUM_DIALOG_ARGS: tuple[str, ...] = (
 # clicks aimed at what is underneath.
 #
 # Written into the profile before launch (see ``silence_profile_prompts``).
-# All five are ORDINARY preferences — not part of Chrome's MAC-protected set
+# Every one is an ORDINARY preference — not part of Chrome's MAC-protected set
 # (homepage, default search, extensions) — so seeding them does not trip the
 # "your settings were reset" warning.
 _PROFILE_QUIET_PREFS: dict[str, object] = {
@@ -139,6 +143,17 @@ _PROFILE_QUIET_PREFS: dict[str, object] = {
         "profile_enabled": False,                 # "Save address?"
     },
     "payments": {"can_make_payment_enabled": False},
+    # "Ask where to save each file before downloading".  It does not touch a
+    # download Playwright intercepts — measured on bundled Chromium: with the
+    # prompt ON and ``FW_ACCEPT_DOWNLOADS`` on, the file still went to
+    # ``downloads_path`` and no dialog opened.  It is seeded for the downloads
+    # Playwright does NOT intercept: in the sibling framework this starter
+    # feeds, a developer's own profile on branded Chrome turned an export click
+    # into a NATIVE "Save As" dialog Playwright can neither see nor dismiss,
+    # and the context read as closed a moment later.  ``directory_upgrade`` is
+    # Chrome's own "download folder already migrated" marker, so Chrome leaves
+    # a seeded ``default_directory`` alone.
+    "download": {"prompt_for_download": False, "directory_upgrade": True},
 }
 
 
@@ -152,8 +167,17 @@ def _deep_merge(base: dict, overlay: dict) -> dict:
     return base
 
 
-def silence_profile_prompts(profile_dir: "Path") -> None:
+def silence_profile_prompts(
+    profile_dir: "Path", download_dir: "Path | None" = None
+) -> None:
     """Seed a persistent profile so Chrome stops offering to save things.
+
+    *download_dir*, when given, also becomes the profile's own download
+    folder.  A download Playwright intercepts goes to ``downloads_path``
+    whatever this says (measured); this covers a download Chrome handles on
+    its own, and a profile later opened by hand, which would otherwise save
+    into the machine's Downloads folder — the GUID ``.tmp`` files the sibling
+    framework found there.
 
     MERGES into any existing ``Default/Preferences`` rather than replacing it —
     that file carries the whole profile (including the authenticated session the
@@ -184,10 +208,24 @@ def silence_profile_prompts(profile_dir: "Path") -> None:
                 "%s is not a JSON object — leaving prompts as they are", prefs_path
             )
             return
+    # DEEP COPY, not the constant itself: ``_deep_merge`` mutates its base, and
+    # the download-directory overlay below would otherwise be written into the
+    # module-level dict — every later call in the process would then carry the
+    # first caller's directory.
+    prefs = copy.deepcopy(_PROFILE_QUIET_PREFS)
+    if download_dir is not None:
+        # Created first, so the pref never names a folder that does not exist.
+        try:
+            Path(download_dir).mkdir(parents=True, exist_ok=True)
+        except OSError:
+            logger.debug("Could not create %s — leaving the download dir alone",
+                         download_dir)
+        else:
+            _deep_merge(prefs, {"download": {"default_directory": str(download_dir)}})
     try:
         prefs_path.parent.mkdir(parents=True, exist_ok=True)
         prefs_path.write_text(
-            json.dumps(_deep_merge(existing, _PROFILE_QUIET_PREFS)), encoding="utf-8"
+            json.dumps(_deep_merge(existing, prefs)), encoding="utf-8"
         )
     except OSError:
         logger.debug("Could not write %s — leaving prompts as they are", prefs_path)
@@ -320,6 +358,17 @@ def build_launch_args(settings: Settings | None = None) -> dict:
     launch_kwargs: dict = {
         "headless": cfg.headless,
         "args": args,
+        # Where the browser writes an ACCEPTED download while it runs — inert
+        # while ``FW_ACCEPT_DOWNLOADS`` stays off (the default).  Without it
+        # Playwright picks a directory under the system temp folder; with it the
+        # write stays repo-local and per environment (``FW_DOWNLOAD_DIR``,
+        # gitignored).  Either way Playwright DELETES the file when its context
+        # closes, and its name is the browser's GUID, not the app's: this is a
+        # working directory, not the copy a human opens afterwards — that one
+        # is saved by the page object (``BasePage.keep_downloaded_text``).
+        # Engine-agnostic: a launch option, and ``launch_persistent_context``
+        # takes it too.
+        "downloads_path": str(cfg.downloads_dir(_REPO_ROOT)),
     }
     if cfg.browser == Browser.CHROMIUM:
         # Playwright DISABLES the Chromium sandbox by default (chromium_sandbox
@@ -366,6 +415,11 @@ def build_context_args(settings: Settings | None = None) -> dict:
     """
     cfg = settings or get_settings()
     args: dict = {
+        # Settings-driven, and DENIED by default — the opposite of Playwright's
+        # own default, for the reason spelled out on ``Settings.accept_downloads``.
+        # A denied download still raises the ``download`` event with its URL,
+        # which is all a page object needs to read the file over the session.
+        "accept_downloads": cfg.accept_downloads,
         # Settings-driven (FW_IGNORE_HTTPS_ERRORS, default True): tolerate
         # self-signed / intercepting-proxy certs on QA environments — no longer
         # hardwired, a hardened environment can turn it off.

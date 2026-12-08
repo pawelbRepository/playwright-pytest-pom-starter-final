@@ -13,7 +13,7 @@ from core.base_page import BasePage
 from core.page_factory import PageFactory
 from pages.components.customer_navbar import CustomerNavbar
 from pages.components.flash_messages import FlashMessages
-from infrastructure.action_logging import named
+from infrastructure.action_logging import named, reader_step
 from utils.selector_escape import css_string
 
 
@@ -58,6 +58,10 @@ class WishlistPage(BasePage):
     def is_page_loaded(self) -> bool:
         return self._title.is_visible()
 
+    def wait_until_loaded(self) -> "WishlistPage":
+        expect(self._title).to_be_visible()
+        return self
+
     def is_empty(self) -> bool:
         # Instant DOM check — the list and the empty placeholder are
         # mutually exclusive in the template, so polling for the
@@ -66,7 +70,7 @@ class WishlistPage(BasePage):
         return self._empty.count() > 0
 
     # ── Queries ──────────────────────────────────────────────
-    @allure.step("Get visible wishlist SKUs")
+    @reader_step("Get visible wishlist SKUs")
     def get_visible_skus(self) -> list[str]:
         """Return every wishlist SKU, in DOM order.
 

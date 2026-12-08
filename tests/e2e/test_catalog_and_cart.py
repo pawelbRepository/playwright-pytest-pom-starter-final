@@ -127,7 +127,7 @@ class TestCatalogAndCart:
     @allure.severity(allure.severity_level.NORMAL)
     @pytest.mark.regression
     @pytest.mark.destructive
-    def test_cart_survives_logout_login(self, page, env, customer_with_empty_cart):
+    def test_cart_survives_logout_login(self, request, page, env, customer_with_empty_cart):
         """Verify the cart is stored server-side per user, not in browser session.
 
         Adds items as the customer, signs out, signs back in, and asserts the
@@ -136,40 +136,41 @@ class TestCatalogAndCart:
         catches bugs where the cart is accidentally tied to a session cookie
         or local storage instead of the user record.
 
-        Cleanup empties the cart in ``finally``: even if a persistence
-        assertion fails, the cart shouldn't carry items into the next test.
+        A finalizer empties the cart: even if a persistence assertion fails,
+        the cart shouldn't carry items into the next test.
         (``customer_with_empty_cart`` would also clean before the next run,
-        but ``finally`` keeps this test self-contained.)
+        but the finalizer keeps this test self-contained.)
         """
         catalog = customer_with_empty_cart
-        cart_after = None  # Set after re-login; finally needs a reference.
+        cart_after = None  # Set after re-login; the finalizer reads it then.
 
-        try:
-            with allure.step("Add 2× Wireless Mouse to cart and remember the total"):
-                product = catalog.open_product_by_sku(SKU_WIRELESS_MOUSE)
-                product.set_quantity(2)
-                product.click_add_to_cart()
-                cart = product.navbar.click_cart()
-                assert cart.get_item_count() == 2
-                captured_total = cart.get_total_value()
-
-            with allure.step("Sign out — session cookie cleared"):
-                login = AuthWorkflow(page).logout(cart)
-                assert login.is_page_loaded(), "Did not land on /login after logout"
-
-            with allure.step("Sign back in with the same customer"):
-                catalog2 = AuthWorkflow(page).login_as_customer(env)
-                cart_after = catalog2.navbar.click_cart()
-
-            with allure.step("Cart preserved: same SKU, same quantity, same total"):
-                assert not cart_after.is_empty(), "Cart should persist across sessions"
-                assert cart_after.has_row_for_sku(SKU_WIRELESS_MOUSE)
-                assert cart_after.get_row_quantity(SKU_WIRELESS_MOUSE) == 2
-                assert cart_after.get_total_value() == captured_total
-        finally:
+        def clear_the_cart() -> None:
             with allure.step("Cleanup: clear the cart for the next test"):
                 # If we never reached the re-login step, cart_after is None
                 # and the cart-side cleanup falls through — the next test's
                 # fixture will handle it.
                 if cart_after is not None and not cart_after.is_empty():
                     cart_after.clear_all_items()
+        request.addfinalizer(clear_the_cart)
+
+        with allure.step("Add 2× Wireless Mouse to cart and remember the total"):
+            product = catalog.open_product_by_sku(SKU_WIRELESS_MOUSE)
+            product.set_quantity(2)
+            product.click_add_to_cart()
+            cart = product.navbar.click_cart()
+            assert cart.get_item_count() == 2
+            captured_total = cart.get_total_value()
+
+        with allure.step("Sign out — session cookie cleared"):
+            login = AuthWorkflow(page).logout(cart)
+            assert login.is_page_loaded(), "Did not land on /login after logout"
+
+        with allure.step("Sign back in with the same customer"):
+            catalog2 = AuthWorkflow(page).login_as_customer(env)
+            cart_after = catalog2.navbar.click_cart()
+
+        with allure.step("Cart preserved: same SKU, same quantity, same total"):
+            assert not cart_after.is_empty(), "Cart should persist across sessions"
+            assert cart_after.has_row_for_sku(SKU_WIRELESS_MOUSE)
+            assert cart_after.get_row_quantity(SKU_WIRELESS_MOUSE) == 2
+            assert cart_after.get_total_value() == captured_total

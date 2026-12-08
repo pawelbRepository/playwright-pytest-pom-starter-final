@@ -5,14 +5,13 @@ email and role-reading helpers for cross-role assertion tests.
 """
 from __future__ import annotations
 
-import allure
-from playwright.sync_api import Locator, Page
+from playwright.sync_api import Locator, Page, expect
 
 from core.base_page import BasePage
 from core.page_factory import PageFactory
 from pages.components.admin_navbar import AdminNavbar
 from pages.components.flash_messages import FlashMessages
-from infrastructure.action_logging import named
+from infrastructure.action_logging import named, reader_step
 from utils.selector_escape import xpath_literal
 
 
@@ -64,7 +63,11 @@ class AdminUsersPage(BasePage):
     def is_page_loaded(self) -> bool:
         return self._title.is_visible()
 
-    @allure.step("Get visible user emails (admin)")
+    def wait_until_loaded(self) -> "AdminUsersPage":
+        expect(self._title).to_be_visible()
+        return self
+
+    @reader_step("Get visible user emails (admin)")
     def get_visible_emails(self) -> list[str]:
         """Return the email on every admin user row, in DOM order.
 
@@ -102,7 +105,7 @@ class AdminUsersPage(BasePage):
     # trail is the cheaper side of that trade.  Measured: of the ``@property``
     # value reads in ``pages/``, the seven that mask are all genuine PII; this
     # builder-based read is the one place a non-PII value gets asterisked.
-    @allure.step("Get role for user by email (admin)")
+    @reader_step("Get role for user by email (admin)")
     def get_role_for(self, email: str) -> str:
         return (
             self._row_for_email(email).locator(self._row_role_css).inner_text().strip()

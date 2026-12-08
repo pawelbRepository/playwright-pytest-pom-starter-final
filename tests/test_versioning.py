@@ -111,14 +111,16 @@ def synthetic_pair(registry_sandbox):
 
     Fresh CLASSES per test, deliberately: re-registering the same base emits
     ``PageFactory``'s "Overwriting registration" warning — noise here, and a
-    failure under ``-W error``.  ``__skip_is_page_loaded_check__`` is the
-    documented opt-out; without it the ``__init_subclass__`` readiness sweep
-    would warn about a navigable page with no readiness anchor, which is true but
+    failure under ``-W error``.  ``__skip_is_page_loaded_check__`` and
+    ``__skip_wait_until_loaded_check__`` are the documented opt-outs; without
+    them the ``__init_subclass__`` readiness sweep would warn about a navigable
+    page with no readiness anchor and no readiness wait, which is true but
     irrelevant for a stub that never loads.
     """
 
     class SynthBase(BasePage):
         __skip_is_page_loaded_check__ = True
+        __skip_wait_until_loaded_check__ = True
         PATH = "/synthetic"
 
         @property

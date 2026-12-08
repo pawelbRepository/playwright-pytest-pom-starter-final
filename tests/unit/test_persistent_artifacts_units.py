@@ -7,8 +7,11 @@ plugin's recorder by hand, and saves the video itself because `Video.save_as`
 cannot work there: a persistent context has no separate `Browser`, so closing it
 ends the browser PROCESS, and the video is only finalised at that moment.
 
-Three contracts are pinned here, each of which broke once during development:
+Four contracts are pinned here, each of which broke once during development:
 
+* **One tab from the start.** The context must hand the test the page the browser
+  already opened. Adding one and closing the original flashed a second tab on
+  every headed run.
 * **The retain-on-failure policy.** Keeping every video fills a CI disk; keeping
   none loses the evidence you turned the flag on for.
 * **Teardown resilience.** `on_will_close_browser_context` starts with
@@ -24,6 +27,7 @@ Three contracts are pinned here, each of which broke once during development:
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -204,8 +208,16 @@ class TestVideoSize:
 
 
 class _FakePage:
-    def __init__(self, video=None):
+    def __init__(self, video=None, url="about:blank", raise_on_close=False):
         self.video = video
+        self.url = url
+        self.closed = False
+        self.raise_on_close = raise_on_close
+
+    def close(self):
+        if self.raise_on_close:
+            raise RuntimeError("TargetClosedError: Page.close")
+        self.closed = True
 
 
 class _FakeContext:
@@ -214,14 +226,20 @@ class _FakeContext:
     def __init__(self, pages=None):
         self.pages = list(pages or [_FakePage()])
         self.closed = 0
+        self.handlers: dict[str, list] = {}
+        self.open_tabs_at_close: list | None = None
 
     def new_page(self):
         p = _FakePage()
         self.pages.append(p)
         return p
 
+    def on(self, event, handler):
+        self.handlers.setdefault(event, []).append(handler)
+
     def close(self):
         self.closed += 1
+        self.open_tabs_at_close = [p for p in self.pages if not p.closed]
 
 
 class _FakeRecorder:
@@ -230,14 +248,85 @@ class _FakeRecorder:
     def __init__(self, raise_on_close=False):
         self.raise_on_close = raise_on_close
         self.armed = 0
+        self.open_tabs_at_trace: list | None = None
 
     def on_did_create_browser_context(self, ctx):
         self.armed += 1
 
     def on_will_close_browser_context(self, ctx):
+        self.open_tabs_at_trace = [p for p in ctx.pages if not p.closed]
         if self.raise_on_close:
             # What tracing.stop() does when the context is already gone.
             raise RuntimeError("TargetClosedError: Tracing.stop")
+
+
+@allure.epic("Framework")
+@allure.feature("Persistent-profile artefacts: the tab the test drives")
+class TestPreparePersistentContext:
+    """One tab, from the first frame of the run.
+
+    `launch_persistent_context` always opens a page; opening another and closing
+    that one made a headed run visibly flash a second tab at every start. Reusing
+    the browser's own tab is only safe because the recorder is armed FIRST and
+    both video and tracing are context-level, so the pre-existing page is filmed
+    and traced like any other.
+    """
+
+    @allure.story("The browser's own first tab is driven, never a second one")
+    @pytest.mark.regression
+    def test_reuses_the_launch_tab(self):
+        launched = _FakePage()
+        ctx = _FakeContext([launched])
+        recorder = _FakeRecorder()
+
+        pages, discard = conftest._prepare_persistent_context(ctx, recorder)
+
+        assert pages == [launched], "the test must be handed the tab that already existed"
+        assert ctx.pages == [launched], "no second tab may be opened"
+        assert not launched.closed
+        assert (recorder.armed, discard) == (1, [])
+
+    @allure.story("A restored tab is closed, and a blank one is preferred to it")
+    @pytest.mark.regression
+    def test_restored_tabs_are_closed_and_their_videos_discarded(self, tmp_path):
+        stub = tmp_path / "stub.webm"
+        restored = _FakePage(
+            video=SimpleNamespace(path=lambda: str(stub)), url="https://app.example/old"
+        )
+        blank = _FakePage()
+        ctx = _FakeContext([restored, blank])
+
+        pages, discard = conftest._prepare_persistent_context(ctx, _FakeRecorder(), "on")
+
+        assert pages == [blank], "a URL from a previous session must not be what we drive"
+        assert (restored.closed, blank.closed) == (True, False)
+        assert discard == [stub], "the restored tab's stub video belongs to nobody"
+
+    @allure.story("With only restored tabs, the first one is driven rather than a new one")
+    @pytest.mark.regression
+    def test_only_restored_tabs_keeps_the_first(self):
+        first = _FakePage(url="https://app.example/a")
+        second = _FakePage(url="https://app.example/b")
+        ctx = _FakeContext([first, second])
+
+        pages, _ = conftest._prepare_persistent_context(ctx, _FakeRecorder())
+
+        assert pages == [first]
+        assert (first.closed, second.closed) == (False, True)
+        assert len(ctx.pages) == 2, "no extra tab may be opened"
+
+    @allure.story("A tab the test opens later still has its video saved")
+    @pytest.mark.regression
+    def test_a_tab_the_test_opens_is_tracked(self):
+        blank = _FakePage()
+        ctx = _FakeContext([blank])
+
+        pages, _ = conftest._prepare_persistent_context(ctx, _FakeRecorder())
+        popup = _FakePage()
+        for handler in ctx.handlers["page"]:
+            handler(popup)
+
+        assert pages == [blank, popup]
 
 
 @allure.epic("Framework")
@@ -253,9 +342,9 @@ class TestTeardownClosesContext:
     """
 
     @staticmethod
-    def _drive(tmp_path, recorder, monkeypatch):
+    def _drive(tmp_path, recorder, monkeypatch, ctx=None):
         """Run the fixture's persistent branch to teardown; return the context."""
-        ctx = _FakeContext()
+        ctx = ctx or _FakeContext()
         settings = SimpleNamespace(
             profile_dir=lambda root, worker="": tmp_path / "prof",
             browser=SimpleNamespace(),  # not CHROMIUM -> skips the profile hygiene
@@ -275,7 +364,7 @@ class TestTeardownClosesContext:
             output_path=str(tmp_path / "out"),
             request=SimpleNamespace(
                 config=SimpleNamespace(getoption=lambda *_a, **_k: "off"),
-                node=SimpleNamespace(),
+                node=SimpleNamespace(get_closest_marker=lambda _name: None),
             ),
         )
         assert next(gen) is ctx
@@ -301,6 +390,52 @@ class TestTeardownClosesContext:
         ctx = self._drive(tmp_path, recorder, monkeypatch)
         assert (ctx.closed, recorder.armed) == (1, 1)
 
+    @allure.story("Tabs close after the recorder's last look and before the context")
+    @pytest.mark.regression
+    def test_tabs_close_between_recorder_and_context(self, tmp_path, monkeypatch):
+        # Closing the context with the app still loaded in a tab took ~31 s on a
+        # remote SUT; closing the tab first took under one. The recorder must
+        # still see the live tab, or a failure loses its screenshot.
+        tab = _FakePage()
+        recorder = _FakeRecorder()
+        ctx = self._drive(tmp_path, recorder, monkeypatch, ctx=_FakeContext([tab]))
+        assert recorder.open_tabs_at_trace == [tab], "the recorder ran after the tabs closed"
+        assert ctx.open_tabs_at_close == [], "ctx.close() ran with a tab still open"
+
+    @allure.story("A tab that is already gone does not stop the context from closing")
+    @pytest.mark.regression
+    def test_tab_close_failure_still_closes_context(self, tmp_path, monkeypatch):
+        dead = _FakePage(raise_on_close=True)
+        ctx = self._drive(tmp_path, _FakeRecorder(), monkeypatch, ctx=_FakeContext([dead]))
+        assert ctx.closed == 1
+
+    @allure.story("Teardown logs one line naming the time each phase took")
+    @pytest.mark.regression
+    def test_teardown_timing_is_logged(self, tmp_path, monkeypatch, caplog):
+        caplog.set_level("INFO", logger=conftest.logger.name)
+        self._drive(tmp_path, _FakeRecorder(), monkeypatch)
+        lines = [r.getMessage() for r in caplog.records if "Context teardown" in r.getMessage()]
+        assert len(lines) == 1, lines
+        assert re.fullmatch(
+            r"Context teardown: trace \d+\.\ds, tabs \d+\.\ds, context \d+\.\ds, video \d+\.\ds",
+            lines[0],
+        ), lines[0]
+
+    @allure.story("A failed close is named as such, not charged to the video step")
+    @pytest.mark.regression
+    def test_failed_close_is_named_in_the_timing(self, tmp_path, monkeypatch, caplog):
+        class _BrokenContext(_FakeContext):
+            def close(self):
+                raise RuntimeError("driver connection lost")
+
+        caplog.set_level("INFO", logger=conftest.logger.name)
+        self._drive(tmp_path, _FakeRecorder(), monkeypatch, ctx=_BrokenContext())
+        (line,) = [r.getMessage() for r in caplog.records if "Context teardown" in r.getMessage()]
+        assert re.fullmatch(
+            r"Context teardown: trace \d+\.\ds, tabs \d+\.\ds, close failed \d+\.\ds, video \d+\.\ds",
+            line,
+        ), line
+
     @allure.story("A failure while preparing the context still closes it")
     @pytest.mark.regression
     def test_setup_failure_closes_context(self, tmp_path, monkeypatch):
@@ -324,9 +459,72 @@ class TestTeardownClosesContext:
             output_path=str(tmp_path / "out"),
             request=SimpleNamespace(
                 config=SimpleNamespace(getoption=lambda *_a, **_k: "off"),
-                node=SimpleNamespace(),
+                node=SimpleNamespace(get_closest_marker=lambda _name: None),
             ),
         )
         with pytest.raises(RuntimeError, match="boom"):
             next(gen)
         assert ctx.closed == 1, "a setup failure must not leak the profile directory"
+
+
+def _marked_node(*markers: str):
+    return SimpleNamespace(get_closest_marker=lambda name: object() if name in markers else None)
+
+
+@allure.epic("Framework")
+@allure.feature("Artefacts: the no_video marker")
+class TestNoVideoMarker:
+    """``@pytest.mark.no_video`` records nothing for one test, whatever ``--video``
+    says, on BOTH context paths: pytest-playwright reads ``record_video_dir`` from
+    the ``browser_context_args`` fixture, and the persistent path merges the same
+    dict into ``launch_persistent_context``."""
+
+    _PLUGIN_ARGS = {"record_video_dir": "videos", "base_url": "http://x"}
+
+    @allure.story("A no_video test gets no recording directory and no video size")
+    @pytest.mark.regression
+    @pytest.mark.parametrize("marked", [True, False], ids=["no_video", "unmarked"])
+    def test_context_args_drop_the_recording(self, marked):
+        from config.settings import Settings
+
+        args = conftest.browser_context_args.__wrapped__(
+            browser_context_args=dict(self._PLUGIN_ARGS),
+            settings=Settings(headless=True),
+            request=SimpleNamespace(node=_marked_node("no_video") if marked else _marked_node()),
+        )
+
+        recording = {"record_video_dir", "record_video_size"} & set(args)
+        assert recording == (set() if marked else {"record_video_dir", "record_video_size"})
+        assert args["base_url"] == "http://x", "only the recording keys may be dropped"
+
+    @allure.story("On the persistent path the recorder is told 'off', so nothing warns")
+    @pytest.mark.regression
+    @pytest.mark.parametrize("marked", [True, False], ids=["no_video", "unmarked"])
+    def test_persistent_path_passes_off_to_the_recorder(self, tmp_path, monkeypatch, marked):
+        prepared = {}
+
+        def _prepare(c, r, video_option="off"):
+            prepared["video"] = video_option
+            return [], []
+
+        monkeypatch.setattr(conftest, "_prepare_persistent_context", _prepare)
+        monkeypatch.setattr(conftest, "_resolve_video_path", lambda p, o: None)
+        gen = conftest.context.__wrapped__(
+            new_context=lambda: None,
+            browser_type=SimpleNamespace(launch_persistent_context=lambda *a, **k: _FakeContext()),
+            browser_type_launch_args={}, browser_context_args={},
+            settings=SimpleNamespace(
+                profile_dir=lambda root, worker="": tmp_path / "prof", browser=SimpleNamespace(),
+            ),
+            _artifacts_recorder=_FakeRecorder(),
+            output_path=str(tmp_path / "out"),
+            request=SimpleNamespace(
+                config=SimpleNamespace(getoption=lambda *_a, **_k: "retain-on-failure"),
+                node=_marked_node("no_video") if marked else _marked_node(),
+            ),
+        )
+        next(gen)
+        with pytest.raises(StopIteration):
+            next(gen)
+
+        assert prepared["video"] == ("off" if marked else "retain-on-failure")

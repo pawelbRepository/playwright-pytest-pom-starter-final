@@ -337,3 +337,137 @@ class TestVacuousRunWiring:
             self._sessionfinish_with_failing_write(
                 monkeypatch, vacuous=False, exc=TypeError("attach_allure_environment() bug"),
             )
+
+
+@allure.epic("Framework")
+@allure.feature("Vacuous-run guard: skip-reason capture")
+class TestSkipReasonCapture:
+    """A fully-skipped run's error names the GATE(S) that actually fired,
+    instead of always guessing ``TEST_PASSWORD`` — a run skipped for an
+    unrelated reason used to print that one hard-coded guess, sending the
+    reader after the wrong variable."""
+
+    @pytest.fixture(autouse=True)
+    def _reset(self, monkeypatch):
+        monkeypatch.setattr(conftest, "_skip_reasons", [])
+
+    @staticmethod
+    def _skip_report(reason: str):
+        return SimpleNamespace(
+            when="setup", skipped=True, longrepr=("f.py", 1, f"Skipped: {reason}"),
+        )
+
+    @staticmethod
+    def _session():
+        config = SimpleNamespace(
+            stash={},
+            option=SimpleNamespace(collectonly=False, numprocesses=None),
+            getoption=lambda *_a, **_k: None,
+        )
+        return SimpleNamespace(testscollected=1, exitstatus=pytest.ExitCode.OK, config=config)
+
+    @allure.story("A parseable pytest.skip(...) message is captured")
+    @pytest.mark.regression
+    def test_setup_skip_reason_is_captured(self):
+        conftest.pytest_runtest_logreport(self._skip_report("TEST_ADMIN_PASSWORD is not set"))
+        assert conftest._skip_reasons == ["TEST_ADMIN_PASSWORD is not set"]
+
+    @allure.story("The same message seen twice is recorded once")
+    @pytest.mark.regression
+    def test_duplicate_reasons_are_not_repeated(self):
+        report = self._skip_report("same reason")
+        conftest.pytest_runtest_logreport(report)
+        conftest.pytest_runtest_logreport(report)
+        assert conftest._skip_reasons == ["same reason"]
+
+    @allure.story("A call-phase (executed) report is never mistaken for a skip")
+    @pytest.mark.regression
+    def test_call_phase_report_is_not_treated_as_a_skip(self, monkeypatch):
+        # The hook also sets the run-level _executed_any flag; undo it after.
+        monkeypatch.setattr(conftest, "_executed_any", conftest._executed_any)
+        conftest.pytest_runtest_logreport(SimpleNamespace(when="call", skipped=False))
+        assert conftest._skip_reasons == []
+
+    @allure.story("The message shows at most the cap and COUNTS the rest instead of dropping them")
+    @pytest.mark.regression
+    def test_overflow_is_counted_not_dropped(self, monkeypatch, caplog):
+        for i in range(conftest._SKIP_REASONS_CAP + 5):
+            conftest.pytest_runtest_logreport(self._skip_report(f"reason {i}"))
+        monkeypatch.setattr(conftest, "_is_vacuous_run", lambda s, e: True)
+        monkeypatch.setattr(conftest, "attach_allure_environment", lambda *a, **k: None)
+        monkeypatch.setattr(conftest, "reset_settings", lambda: None)
+        with caplog.at_level(logging.ERROR, logger=conftest.logger.name):
+            conftest.pytest_sessionfinish(self._session(), pytest.ExitCode.OK)
+        (message,) = [r.getMessage() for r in caplog.records if "NONE executed" in r.getMessage()]
+        shown = [f"reason {i}" for i in range(conftest._SKIP_REASONS_CAP)]
+        assert all(f"- {r}\n" in message or message.endswith(f"- {r}") for r in shown[:-1]), message
+        assert f"reason {conftest._SKIP_REASONS_CAP}" not in message, "the cap must hold"
+        assert "… and 5 more distinct reason(s)" in message
+
+    @allure.story("pytest's own 'Skipped: ' prefix is stripped, tuple or bare longrepr")
+    @pytest.mark.regression
+    @pytest.mark.parametrize(
+        "longrepr,expected",
+        [
+            (("f.py", 1, "Skipped: reason text"), "reason text"),
+            (("f.py", 1, "no prefix here"), "no prefix here"),
+            ("Skipped: bare string longrepr", "bare string longrepr"),
+            (None, ""),
+        ],
+    )
+    def test_skip_reason_text_parses_every_longrepr_shape(self, longrepr, expected):
+        assert conftest._skip_reason_text(SimpleNamespace(longrepr=longrepr)) == expected
+
+    @allure.story("An xfail(run=False) report is named by its reason, never by its traceback")
+    @pytest.mark.regression
+    def test_xfail_not_run_is_not_a_traceback(self):
+        # Its longrepr is a full exception repr; stringifying it put a
+        # multi-line traceback into the "no test executed" message.
+        traceback_like = SimpleNamespace(__str__=lambda self: "Traceback ...\n  File ...")
+        report = SimpleNamespace(longrepr=traceback_like, wasxfail="[NOTRUN] flaky on CI")
+        assert conftest._skip_reason_text(report) == "xfail(run=False): [NOTRUN] flaky on CI"
+
+    @allure.story("sessionstart clears any reasons left over from a prior in-process run")
+    @pytest.mark.regression
+    def test_sessionstart_resets_skip_reasons(self, monkeypatch, caplog):
+        caplog.set_level(logging.CRITICAL, logger=conftest.logger.name)
+        monkeypatch.setattr(conftest, "_skip_reasons", ["stale reason from last run"])
+        # sessionstart also resets the run-level _executed_any flag; undo it after.
+        monkeypatch.setattr(conftest, "_executed_any", conftest._executed_any)
+        monkeypatch.setattr(conftest, "environment_is_required", lambda _c: False)
+        config = SimpleNamespace(
+            stash={},
+            args=["tests/e2e"],
+            option=SimpleNamespace(collectonly=False, numprocesses=None),
+            invocation_params=SimpleNamespace(
+                dir=pathlib.Path(__file__).resolve().parents[2], args=("tests/e2e",)
+            ),
+            getoption=lambda *_a, **_k: None,
+        )
+        conftest.pytest_sessionstart(SimpleNamespace(config=config))
+        assert conftest._skip_reasons == []
+
+    @allure.story("A vacuous run's error message names the captured reason(s)")
+    @pytest.mark.regression
+    def test_sessionfinish_message_includes_captured_reasons(self, monkeypatch, caplog):
+        monkeypatch.setattr(conftest, "_is_vacuous_run", lambda s, e: True)
+        monkeypatch.setattr(conftest, "_skip_reasons", ["TEST_ADMIN_PASSWORD is not set"])
+        monkeypatch.setattr(conftest, "attach_allure_environment", lambda *a, **k: None)
+        monkeypatch.setattr(conftest, "reset_settings", lambda: None)
+        with caplog.at_level(logging.ERROR, logger=conftest.logger.name):
+            conftest.pytest_sessionfinish(self._session(), pytest.ExitCode.OK)
+        messages = [record.getMessage() for record in caplog.records]
+        assert any("TEST_ADMIN_PASSWORD is not set" in m for m in messages), messages
+        assert not any("Usual cause" in m for m in messages), (
+            "with a captured reason the message must not fall back to the guess"
+        )
+
+    @allure.story("With nothing captured, the message falls back to the historical guess")
+    @pytest.mark.regression
+    def test_sessionfinish_message_falls_back_without_a_captured_reason(self, monkeypatch, caplog):
+        monkeypatch.setattr(conftest, "_is_vacuous_run", lambda s, e: True)
+        monkeypatch.setattr(conftest, "attach_allure_environment", lambda *a, **k: None)
+        monkeypatch.setattr(conftest, "reset_settings", lambda: None)
+        with caplog.at_level(logging.ERROR, logger=conftest.logger.name):
+            conftest.pytest_sessionfinish(self._session(), pytest.ExitCode.OK)
+        assert any("TEST_PASSWORD is not set" in r.getMessage() for r in caplog.records)

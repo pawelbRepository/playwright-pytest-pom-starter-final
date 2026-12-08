@@ -58,6 +58,10 @@ class LoginPage(BasePage):
         # those pages apart.
         return self._submit_button.is_visible()
 
+    def wait_until_loaded(self) -> "LoginPage":
+        expect(self._submit_button).to_be_visible()
+        return self
+
     @allure.step("Sign in as customer")
     def sign_in(self, email: str, password: str) -> "CatalogPage":
         """Fill + submit; return the CatalogPage you land on.
@@ -97,7 +101,8 @@ class LoginPage(BasePage):
                 self._probe_timeout,
                 self.PATH,
             )
-        return catalog
+            return catalog
+        return catalog.wait_until_loaded()
 
     @allure.step("Sign in as customer (expecting failure, stays on /login)")
     def sign_in_expecting_failure(self, email: str, password: str) -> "LoginPage":

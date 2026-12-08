@@ -37,8 +37,14 @@ dependencies = [
     # so it passes on 16.1 too. This floor is what actually enforces the fix;
     # the test is the regression net, not the pin.
     "pytest-rerunfailures>=16.2,<17.0",
+    "pytest-repeat>=0.9.4,<1.0",
     "pytest-xdist>=3.6,<4.0",
 ]
+
+[project.optional-dependencies]
+# Developer tooling the suite never imports: the post-edit hook and
+# scripts/pre-commit-checklist.sh run pyflakes.
+dev = ["pyflakes>=3.2,<5.0"]
 
 [tool.setuptools.packages.find]
 include = [

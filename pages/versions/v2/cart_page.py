@@ -13,6 +13,7 @@ from playwright.sync_api import Locator, expect
 
 from core.page_factory import version_page
 from core.types import AppVersion
+from infrastructure.action_logging import reader_step
 from pages.cart_page import CartPage
 from utils.money import parse_money
 
@@ -100,11 +101,11 @@ class V2CartPage(CartPage):
         # coupon-active marker present iff a coupon was applied.
         return self._coupon_active.count() > 0
 
-    @allure.step("Get active coupon text")
+    @reader_step("Get active coupon text")
     def get_active_coupon_text(self) -> str:
         return self._coupon_active.inner_text().strip()
 
-    @allure.step("Get cart discount (from summary)")
+    @reader_step("Get cart discount (from summary)")
     def get_discount_value(self) -> Decimal:
         """The discount MAGNITUDE — always positive, never signed.
 

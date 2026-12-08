@@ -111,7 +111,7 @@ class AuthWorkflow:
         so a plain ``navigate_to_and_wait`` mis-lands and raises
         ``RuntimeError: Navigation landed on '/admin', expected '/admin/login'``
         — both sides go through ``_norm``, so neither carries a trailing slash.  That mattered because
-        the callers most likely to hit it are ``finally`` blocks re-opening the
+        the callers most likely to hit it are cleanup finalizers re-opening the
         admin area to undo a mutation: the cleanup then died instead of running,
         the real failure was replaced by a navigation error, and the shared
         seeded state (a blocked Jane, an orphaned SKU) leaked into the next run

@@ -1,12 +1,16 @@
-"""Guard: every end-to-end test carries exactly one taxonomy marker.
+"""Guard: every end-to-end test carries at least one run marker.
 
-The suite splits its functional coverage into ``smoke`` (quick entry / critical
-path) and ``regression`` (everything else).  ``-m smoke`` and ``-m regression``
-are only trustworthy selections if every ``tests/e2e`` test belongs to exactly
-one of them — a test with neither silently escapes both filters, one with both
-is double-counted.  Nothing enforced this before: the convention lived only in
-docs, so a new test could forget the marker and still go green.  This test is
-the enforcement.
+A RUN marker selects a suite to run — today ``smoke`` (quick entry / critical
+path) and ``regression`` (the full pass).  A test that carries none of them is
+in no suite: every ``-m`` selection silently skips it.  Any one of them is
+enough, and a test may carry several (it then runs in each of those passes).
+
+The other markers do not count, because they say HOW a test runs rather than
+WHETHER a suite picks it up: ``destructive`` / ``parallel_safe`` (parallelism),
+``v2`` / ``v1_only`` (version filter), and ``e2e`` / ``framework``, which the
+conftest adds by location to every test anyway.  Nothing enforced this before:
+the convention lived only in docs, so a new test could forget the marker and
+still go green.  This test is the enforcement.
 
 The same file also guards the Allure **severity** taxonomy — one
 ``@allure.severity`` per e2e test — for the same reason: it is a convention
@@ -28,6 +32,9 @@ import pathlib
 
 _E2E_DIR = pathlib.Path(__file__).resolve().parents[0] / "e2e"
 _REPO = pathlib.Path(__file__).resolve().parents[1]
+# The run markers — the ones a ``-m`` selection picks a suite by.  A newly
+# registered marker that selects a pass belongs here; an axis / context marker
+# (``destructive``, ``v2``, ...) does not.
 _TAXONOMY = {"smoke", "regression"}
 # Opt-out for a deliberate exception (none today): add the ``file::test`` nodeid.
 # Kept empty on purpose — a populated allowlist is a signal, not a hiding place.
@@ -62,10 +69,29 @@ def _marks_from_pytestmark(value: ast.expr) -> set[str]:
     return out
 
 
+def _scanned_e2e_files() -> list[pathlib.Path]:
+    """Every e2e module the taxonomy guards read — non-empty, or they are blind.
+
+    Both checks below are shaped "assert no offenders", which an EMPTY scan
+    satisfies: the guard would report green while looking at nothing, the worst
+    failure mode a guard has because it is indistinguishable from success.
+    ``rglob``, not ``glob``: a suite that grows a ``tests/e2e/<area>/``
+    subdirectory would otherwise drop out of this check alone — silently, since
+    an unscanned file cannot produce an offender.  Same net as
+    ``tests/test_assertion_strength.py``.
+    """
+    scanned = sorted(_E2E_DIR.rglob("test_*.py"))
+    assert scanned, (
+        f"scanned no files under {_E2E_DIR} — the taxonomy guards would pass "
+        f"vacuously"
+    )
+    return scanned
+
+
 def _violations() -> list[str]:
     """``file:line  test_name  {effective taxonomy markers}`` for every offender."""
     offenders: list[str] = []
-    for path in sorted(_E2E_DIR.glob("test_*.py")):
+    for path in _scanned_e2e_files():
         tree = ast.parse(path.read_text(encoding="utf-8"))
         module_marks: set[str] = set()
         for node in tree.body:
@@ -87,7 +113,7 @@ def _violations() -> list[str]:
                     )
                     taxonomy = (inherited | fn_marks) & _TAXONOMY
                     nodeid = f"{path.relative_to(_REPO).as_posix()}::{node.name}"
-                    if len(taxonomy) != 1 and nodeid not in _ALLOWLIST:
+                    if len(taxonomy) == 0 and nodeid not in _ALLOWLIST:
                         offenders.append(
                             f"{path.relative_to(_REPO).as_posix()}:{node.lineno}  "
                             f"{node.name}  taxonomy={sorted(taxonomy) or '<none>'}"
@@ -97,14 +123,15 @@ def _violations() -> list[str]:
     return offenders
 
 
-def test_every_e2e_test_has_exactly_one_taxonomy_marker() -> None:
+def test_every_e2e_test_has_at_least_one_run_marker() -> None:
     offenders = _violations()
     assert not offenders, (
-        "Every tests/e2e test must carry exactly ONE of "
-        f"{sorted(_TAXONOMY)} so -m smoke / -m regression select a clean, "
-        "non-overlapping partition. Add the missing marker (or "
-        "remove the duplicate); smoke = quick entry / critical path, regression "
-        "= the rest. Offenders:\n  " + "\n  ".join(offenders)
+        "Every tests/e2e test must carry at least ONE run marker "
+        f"{sorted(_TAXONOMY)}, or no -m selection ever runs it (several are "
+        "fine). destructive / parallel_safe / v2 do not count — they say how a "
+        "test runs, not which suite picks it up. Add the missing marker; "
+        "smoke = quick entry / critical path, regression = the rest. "
+        "Offenders:\n  " + "\n  ".join(offenders)
     )
 
 
@@ -127,7 +154,7 @@ def _is_severity(dec: ast.expr) -> bool:
 def _severity_violations() -> list[str]:
     """``file:line  test_name  @allure.severity xN`` for every offender."""
     offenders: list[str] = []
-    for path in sorted(_E2E_DIR.glob("test_*.py")):
+    for path in _scanned_e2e_files():
         tree = ast.parse(path.read_text(encoding="utf-8"))
 
         def visit(body: list[ast.stmt]) -> None:

@@ -12,6 +12,7 @@ from playwright.sync_api import Locator, Page, expect
 
 from core.base_page import BasePage
 from core.page_factory import PageFactory
+from infrastructure.action_logging import reader_step
 from pages.components.customer_navbar import CustomerNavbar
 from pages.components.flash_messages import FlashMessages
 
@@ -69,6 +70,10 @@ class ChangePasswordPage(BasePage):
     def is_page_loaded(self) -> bool:
         return self._title.is_visible()
 
+    def wait_until_loaded(self) -> "ChangePasswordPage":
+        expect(self._title).to_be_visible()
+        return self
+
     # ── Actions ──────────────────────────────────────────────
     @allure.step("Fill change-password form")
     def fill(
@@ -98,7 +103,7 @@ class ChangePasswordPage(BasePage):
         self._submit_button.click()
         profile = PageFactory.create(ProfilePage, self.page)
         self.page.wait_for_url(f"**{profile.PATH}")
-        return profile
+        return profile.wait_until_loaded()
 
     @allure.step("Submit change-password (expecting failure)")
     def click_submit_expecting_failure(self) -> "ChangePasswordPage":
@@ -106,7 +111,7 @@ class ChangePasswordPage(BasePage):
         expect(self._title).to_be_visible()
         return self
 
-    @allure.step("Get change-password field errors")
+    @reader_step("Get change-password field errors")
     def get_form_error_texts(self) -> list[str]:
         """Return all field-level validation error texts in the form.
 

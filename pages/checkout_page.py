@@ -15,6 +15,7 @@ from playwright.sync_api import Locator, Page, expect
 
 from core.base_page import BasePage
 from core.page_factory import PageFactory
+from infrastructure.action_logging import reader_step
 from pages.components.customer_navbar import CustomerNavbar
 from pages.components.flash_messages import FlashMessages
 from test_data.checkout_types import MockCard, ShippingAddress
@@ -93,7 +94,11 @@ class CheckoutPage(BasePage):
     def is_page_loaded(self) -> bool:
         return self._title.is_visible()
 
-    @allure.step("Get checkout total")
+    def wait_until_loaded(self) -> "CheckoutPage":
+        expect(self._title).to_be_visible()
+        return self
+
+    @reader_step("Get checkout total")
     def get_total_value(self) -> Decimal:
         return parse_money(self._summary_total.inner_text())
 
@@ -125,8 +130,7 @@ class CheckoutPage(BasePage):
         confirmation = PageFactory.create(OrderConfirmationPage, self.page)
         # OrderConfirmationPage has no static PATH (order id in URL); sync on
         # its title via web-first expect instead of wait_for_url.
-        expect(confirmation._title).to_be_visible()
-        return confirmation
+        return confirmation.wait_until_loaded()
 
     @allure.step("Click Back to cart")
     def click_back_to_cart(self) -> "CartPage":
@@ -141,4 +145,4 @@ class CheckoutPage(BasePage):
         # Post-navigation sync.  ``cart.page`` IS ``self.page`` — use self for
         # clarity, and take the pattern from PATH so the route has one owner.
         self.page.wait_for_url(f"**{cart.PATH}")
-        return cart
+        return cart.wait_until_loaded()

@@ -40,23 +40,28 @@ class TestPlaywrightGlobalIsolation:
     @allure.story("An install inside the window is undone on the way out")
     @pytest.mark.regression
     def test_install_is_undone(self):
+        click_before, flag_before = Locator.click, action_logging._PATCHED
         gen = conftest._framework_tests_leave_playwright_pristine.__wrapped__(
             _request(framework=True)
         )
         next(gen)  # setup: snapshot taken
 
+        # An e2e test earlier in the same session (``-m "framework or smoke"``)
+        # leaves the process instrumented, and enable_action_logging() then
+        # short-circuits: clearing the flag makes the install happen inside the
+        # window in both cases.
+        action_logging._PATCHED = False
         action_logging.enable_action_logging()
-        assert action_logging._PATCHED is True, (
+        assert action_logging._PATCHED is True and Locator.click is not click_before, (
             "precondition: the install must actually happen inside the window, "
             "or this test proves nothing"
         )
-        installed_click = Locator.click
 
         with pytest.raises(StopIteration):
             next(gen)  # teardown: restore
 
-        assert action_logging._PATCHED is False
-        assert Locator.click is not installed_click, "the wrapper survived teardown"
+        assert action_logging._PATCHED is flag_before
+        assert Locator.click is click_before, "the wrapper survived teardown"
 
     @allure.story("An attribute ADDED inside the window is removed too")
     @pytest.mark.regression

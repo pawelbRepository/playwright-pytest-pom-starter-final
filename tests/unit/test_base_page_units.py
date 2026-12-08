@@ -55,6 +55,9 @@ class TestNavigateToAndWaitCatchesExactly:
             __skip_is_page_loaded_check__ = True
             PATH = "/catalog"
 
+            def wait_until_loaded(self):
+                return self
+
         page = self._page_landing_elsewhere(PlaywrightTimeoutError("timeout"))
         with pytest.raises(RuntimeError, match="Navigation landed on") as excinfo:
             _Page(page).navigate_to_and_wait("http://sut")
@@ -72,6 +75,9 @@ class TestNavigateToAndWaitCatchesExactly:
             # only add noise.
             __skip_is_page_loaded_check__ = True
             PATH = "/catalog"
+
+            def wait_until_loaded(self):
+                return self
 
         page = self._page_landing_elsewhere(error)
         with pytest.raises(type(error)) as excinfo:
@@ -97,6 +103,12 @@ class TestInitSubclassReadinessSweep:
     exists.  Asserting on the record therefore also pins that choice.
     """
 
+    # The two halves of the readiness contract are swept independently, so each
+    # test supplies the half it is NOT about — otherwise a single missing method
+    # would show up as two warnings and the counts below would test nothing.
+    _LOADED = staticmethod(lambda self: True)
+    _SETTLES = staticmethod(lambda self: self)
+
     @staticmethod
     def _define(**namespace):
         """Define a BasePage subclass and return the warnings it raised."""
@@ -108,7 +120,7 @@ class TestInitSubclassReadinessSweep:
     @allure.story("A navigable page without is_page_loaded warns, naming the class")
     @pytest.mark.regression
     def test_navigable_without_override_warns(self):
-        caught = self._define(PATH="/thing")
+        caught = self._define(PATH="/thing", wait_until_loaded=self._SETTLES)
         assert len(caught) == 1, f"expected exactly one warning, got {caught}"
         message = str(caught[0].message)
         assert "_Probe" in message, "the warning must name the offending class"
@@ -116,20 +128,46 @@ class TestInitSubclassReadinessSweep:
             "the warning must name both the fix and the documented opt-out"
         )
 
-    @allure.story("Overriding is_page_loaded satisfies the sweep")
+    @allure.story("A navigable page without wait_until_loaded warns, naming the class")
+    @pytest.mark.regression
+    def test_navigable_without_wait_until_loaded_warns(self):
+        caught = self._define(PATH="/thing", is_page_loaded=self._LOADED)
+        assert len(caught) == 1, f"expected exactly one warning, got {caught}"
+        message = str(caught[0].message)
+        assert "_Probe" in message, "the warning must name the offending class"
+        assert "wait_until_loaded" in message and "__skip_wait_until_loaded_check__" in message, (
+            "the warning must name both the fix and the documented opt-out"
+        )
+        assert "NotImplementedError" in message, (
+            "the warning must say what happens at runtime, not just that a method is missing"
+        )
+
+    @allure.story("A page missing both halves gets one warning per half")
+    @pytest.mark.regression
+    def test_missing_both_warns_twice(self):
+        messages = [str(w.message) for w in self._define(PATH="/thing")]
+        assert len(messages) == 2, f"expected two warnings, got {messages}"
+        assert any("is_page_loaded()" in m for m in messages)
+        assert any("wait_until_loaded()" in m for m in messages)
+
+    @allure.story("Overriding both readiness methods satisfies the sweep")
     @pytest.mark.regression
     def test_override_silences_it(self):
-        assert self._define(PATH="/thing", is_page_loaded=lambda self: True) == []
+        assert self._define(
+            PATH="/thing", is_page_loaded=self._LOADED, wait_until_loaded=self._SETTLES,
+        ) == []
 
     @allure.story("An INHERITED override counts — the walk stops at BasePage")
     @pytest.mark.regression
     def test_inherited_override_counts(self):
         # A walk that looked at `cls.__dict__` alone would warn on any subclass
-        # that inherits its readiness anchor instead of redefining it.  (The 15
+        # that inherits its readiness methods instead of redefining them.  (The
         # shipped v2 overrides do not reach this branch at all — they declare no
         # PATH of their own, so the gate above returns first.  This pins the
         # walk for the case that DOES reach it: a subclass that re-declares PATH.)
-        parent = type("_Parent", (BasePage,), {"PATH": "/thing", "is_page_loaded": lambda self: True})
+        parent = type("_Parent", (BasePage,), {
+            "PATH": "/thing", "is_page_loaded": self._LOADED, "wait_until_loaded": self._SETTLES,
+        })
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             type("_Child", (parent,), {"PATH": "/thing"})
@@ -141,10 +179,19 @@ class TestInitSubclassReadinessSweep:
         # navbars / flash live here: they are BasePage subclasses with no route.
         assert self._define() == []
 
-    @allure.story("The documented opt-out suppresses it")
+    @allure.story("The documented opt-outs suppress their own warning, and only that one")
     @pytest.mark.regression
     def test_documented_opt_out_is_honoured(self):
-        assert self._define(PATH="/thing", __skip_is_page_loaded_check__=True) == []
+        assert self._define(
+            PATH="/thing", __skip_is_page_loaded_check__=True, wait_until_loaded=self._SETTLES,
+        ) == []
+        assert self._define(
+            PATH="/thing", __skip_wait_until_loaded_check__=True, is_page_loaded=self._LOADED,
+        ) == []
+        only_one = self._define(PATH="/thing", __skip_is_page_loaded_check__=True)
+        assert len(only_one) == 1 and "wait_until_loaded" in str(only_one[0].message), (
+            "opting out of one half must not silence the other"
+        )
 
     @allure.story("The opt-out is NOT inherited — each class opts out for itself")
     @pytest.mark.regression
@@ -152,11 +199,104 @@ class TestInitSubclassReadinessSweep:
         # Read via `cls.__dict__`, not `getattr`, on purpose: an inherited
         # opt-out would silently exempt a whole branch of the page tree from the
         # guard, which is the opposite of a sweep.
-        parent = type("_OptedOut", (BasePage,), {"PATH": "/thing", "__skip_is_page_loaded_check__": True})
+        parent = type("_OptedOut", (BasePage,), {
+            "PATH": "/thing", "__skip_is_page_loaded_check__": True,
+            "__skip_wait_until_loaded_check__": True,
+        })
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             type("_Heir", (parent,), {"PATH": "/other"})
-        assert len([w for w in caught if issubclass(w.category, UserWarning)]) == 1
+        assert len([w for w in caught if issubclass(w.category, UserWarning)]) == 2
+
+
+@allure.epic("Framework")
+@allure.feature("BasePage: readiness wait")
+class TestWaitUntilLoaded:
+    """``wait_until_loaded`` is the blocking half of readiness.
+
+    The base cannot guess a page's anchor, so its stub must fail LOUDLY at the
+    cause rather than return without waiting; and ``navigate_to_and_wait`` must
+    hand the destination back THROUGH it on every landing branch, or "the URL is
+    right" would again stand in for "the page is rendered".
+    """
+
+    @allure.story("The BasePage stub raises NotImplementedError naming the class")
+    @pytest.mark.regression
+    def test_stub_raises_with_guidance(self):
+        class _Component(BasePage):  # no PATH — the sweep stays silent
+            pass
+
+        with pytest.raises(NotImplementedError, match=r"_Component.*wait_until_loaded") as excinfo:
+            _Component(MagicMock()).wait_until_loaded()
+        assert isinstance(excinfo.value, RuntimeError), (
+            "NotImplementedError is the framework's programmer-contract signal "
+            "only because it IS a RuntimeError"
+        )
+
+    @staticmethod
+    def _tracking_page_class():
+        class _Page(BasePage):
+            __skip_is_page_loaded_check__ = True
+            PATH = "/catalog"
+            calls: list[str] = []
+            # Returned INSTEAD of self, so a navigate_to_and_wait that called
+            # the wait but then returned ``self`` anyway is caught.
+            settled = object()
+
+            def wait_until_loaded(self):
+                self.calls.append(self._page.url)
+                return self.settled
+
+        return _Page
+
+    @allure.story("An immediate landing returns through wait_until_loaded")
+    @pytest.mark.regression
+    def test_immediate_landing_waits_for_the_page(self):
+        cls = self._tracking_page_class()
+        page = MagicMock()
+        page.url = "http://sut/catalog"
+        page.goto.return_value.status = 200
+
+        landed = cls(page).navigate_to_and_wait("http://sut")
+
+        assert cls.calls == ["http://sut/catalog"]
+        assert landed is cls.settled, "the page must be handed back BY wait_until_loaded()"
+
+    @allure.story("A landing after a pending redirect also returns through it")
+    @pytest.mark.regression
+    def test_late_landing_waits_for_the_page(self):
+        cls = self._tracking_page_class()
+        page = MagicMock()
+        page.url = "http://sut/sso/callback"
+        page.goto.return_value.status = 200
+
+        def settle(predicate, timeout):
+            page.url = "http://sut/catalog"
+
+        page.wait_for_url.side_effect = settle
+
+        landed = cls(page).navigate_to_and_wait("http://sut")
+
+        assert cls.calls == ["http://sut/catalog"], (
+            "the readiness wait must run on the page the redirect settled on"
+        )
+        assert landed is cls.settled, "the page must be handed back BY wait_until_loaded()"
+
+    @allure.story("A mis-landing raises BEFORE any readiness wait")
+    @pytest.mark.regression
+    def test_mis_landing_never_waits(self):
+        cls = self._tracking_page_class()
+        page = MagicMock()
+        page.url = "http://sut/login"
+        page.goto.return_value.status = 200
+        page.wait_for_url.side_effect = PlaywrightTimeoutError("timeout")
+
+        with pytest.raises(RuntimeError, match="Navigation landed on"):
+            cls(page).navigate_to_and_wait("http://sut")
+        assert cls.calls == [], (
+            "waiting for the catalog's anchor on /login would replace the routing "
+            "message with an unrelated expect() timeout"
+        )
 
 
 class _StubLocator:
@@ -258,6 +398,9 @@ class TestNavigateToAndWaitHandlesRootPath:
             __skip_is_page_loaded_check__ = True
             PATH = "/"
 
+            def wait_until_loaded(self):
+                return self
+
         page = self._page_at(url)
         _Page(page).navigate_to_and_wait("http://sut")
         # The URL was already correct, so the predicate must have short-circuited
@@ -271,6 +414,9 @@ class TestNavigateToAndWaitHandlesRootPath:
         class _Page(BasePage):
             __skip_is_page_loaded_check__ = True
             PATH = "/"
+
+            def wait_until_loaded(self):
+                return self
 
         page = self._page_at("http://sut/login")
         page.wait_for_url.side_effect = PlaywrightTimeoutError("timeout")
@@ -295,6 +441,9 @@ class TestNavigateToAndWaitHandlesRootPath:
             __skip_is_page_loaded_check__ = True
             PATH = "/admin/"
 
+            def wait_until_loaded(self):
+                return self
+
         page = self._page_at(url)
         _Page(page).navigate_to_and_wait("http://sut")
         page.wait_for_url.assert_not_called()
@@ -310,6 +459,9 @@ class TestNavigateToAndWaitHandlesRootPath:
             __skip_is_page_loaded_check__ = True
             PATH = "/catalog"
 
+            def wait_until_loaded(self):
+                return self
+
         page = self._page_at("http://sut/login/")
         page.wait_for_url.side_effect = PlaywrightTimeoutError("timeout")
         with pytest.raises(RuntimeError) as excinfo:
@@ -324,6 +476,9 @@ class TestNavigateToAndWaitHandlesRootPath:
         class _Page(BasePage):
             __skip_is_page_loaded_check__ = True
             PATH = "/catalog"
+
+            def wait_until_loaded(self):
+                return self
 
         page = self._page_at("http://sut/catalog/")
         _Page(page).navigate_to_and_wait("http://sut")

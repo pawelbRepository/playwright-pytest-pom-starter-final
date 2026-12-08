@@ -9,6 +9,7 @@ from test_data.products import (
     SKU_COFFEE_MUG,
     SKU_MECHANICAL_KEYBOARD,
     SKU_MONITOR_27,
+    SKU_NOTEBOOK_A5,
     SKU_WIRELESS_MOUSE,
 )
 
@@ -43,6 +44,7 @@ class TestV2CatalogFilters:
         assert SKU_MONITOR_27 in skus           # electronics
         assert SKU_COFFEE_MUG not in skus       # office
 
+    @allure.testcase("SM-TC-015")
     @allure.story("Price filter hides items outside the range")
     @allure.severity(allure.severity_level.NORMAL)
     @pytest.mark.regression
@@ -80,11 +82,18 @@ class TestV2CatalogFilters:
     @allure.severity(allure.severity_level.MINOR)
     @pytest.mark.regression
     def test_can_reset_filters(self, v2_env, logged_in_catalog):
-        catalog = logged_in_catalog
-        # Apply a restrictive filter first
-        catalog.set_search("definitely-not-a-real-keyword").click_apply_filters()
-        assert len(catalog.get_visible_skus()) == 0
+        """Narrow to nothing, then Reset brings back seeded products from
+        three categories.
 
-        # Reset → all products back
+        Named products, not a count or the whole list: the parallel_safe admin
+        product tests add and delete catalog products while this one runs, so
+        any exact count or list comparison is a race under ``-n``.
+        """
+        catalog = logged_in_catalog
+        hidden = {SKU_WIRELESS_MOUSE, SKU_COFFEE_MUG, SKU_NOTEBOOK_A5}
+
+        catalog.set_search("definitely-not-a-real-keyword").click_apply_filters()
+        assert catalog.get_visible_skus() == []
+
         catalog.click_reset_filters()
-        assert len(catalog.get_visible_skus()) >= 20
+        assert hidden <= set(catalog.get_visible_skus())

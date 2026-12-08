@@ -1,6 +1,8 @@
 """Customer account — profile edit, orders history, cross-customer ACL."""
 from __future__ import annotations
 
+from decimal import Decimal
+
 import allure
 import pytest
 
@@ -27,10 +29,10 @@ class TestCustomerAccount:
     @allure.severity(allure.severity_level.CRITICAL)
     @pytest.mark.smoke
     @pytest.mark.destructive
-    def test_customer_can_edit_profile(self, page, env):
+    def test_customer_can_edit_profile(self, request, page, env):
         """Edit name → assert persisted → restore.
 
-        Restore happens in ``finally`` so a failed persistence check
+        A finalizer restores the name so a failed persistence check
         doesn't leave John with "EditedFirst/EditedLast" — that would
         cascade-fail every downstream test asserting against
         ``CUSTOMER_JOHN.full_name`` (e.g. test_customer_auth signed-in
@@ -42,21 +44,12 @@ class TestCustomerAccount:
         with allure.step("Verify email is read-only and matches seeded customer"):
             assert profile.get_email_readonly() == CUSTOMER_JOHN.email
 
-        # PRE-TEST defensive reset (IND: try/finally + pre-test reset) — hard-set to
+        # PRE-TEST defensive reset (IND: cleanup + pre-test reset) — hard-set to
         # canonical baseline BEFORE editing, so a crashed prior run that left John
         # as "EditedFirst/EditedLast" doesn't poison this run.
         profile.set_first_name(CUSTOMER_JOHN.first_name).set_last_name(CUSTOMER_JOHN.last_name).click_save()
 
-        try:
-            with allure.step("Edit and save"):
-                profile.set_first_name("EditedFirst").set_last_name("EditedLast").click_save()
-                assert profile.flash.has_success()
-                assert ProfileMessages.PROFILE_UPDATED in profile.flash.get_success_text()
-
-            with allure.step("Server-rendered form reflects DB after redirect"):
-                assert profile.get_first_name_value() == "EditedFirst"
-                assert profile.get_last_name_value() == "EditedLast"
-        finally:
+        def restore_johns_name() -> None:
             with allure.step("Cleanup: restore canonical first/last to avoid cross-test pollution"):
                 # Restore to the CONSTANT, not to values read back after the
                 # pre-test reset above.  That read was a round-trip, not a capture:
@@ -64,7 +57,7 @@ class TestCustomerAccount:
                 # and in the one scenario the reset exists for (a crashed prior run
                 # left John as "EditedFirst/EditedLast") a reset that silently
                 # failed to commit would have it capture the POISONED names — and
-                # this ``finally`` would then faithfully restore the poison,
+                # this cleanup would then faithfully restore the poison,
                 # cascade-failing every downstream test that asserts against
                 # CUSTOMER_JOHN.full_name.  The seed constant is the only
                 # known-good source for what John must be left as.
@@ -73,6 +66,16 @@ class TestCustomerAccount:
                 # reading CUSTOMER_JOHN.full_name finds the seeded value.
                 assert profile.get_first_name_value() == CUSTOMER_JOHN.first_name
                 assert profile.get_last_name_value() == CUSTOMER_JOHN.last_name
+        request.addfinalizer(restore_johns_name)
+
+        with allure.step("Edit and save"):
+            profile.set_first_name("EditedFirst").set_last_name("EditedLast").click_save()
+            assert profile.flash.has_success()
+            assert ProfileMessages.PROFILE_UPDATED in profile.flash.get_success_text()
+
+        with allure.step("Server-rendered form reflects DB after redirect"):
+            assert profile.get_first_name_value() == "EditedFirst"
+            assert profile.get_last_name_value() == "EditedLast"
 
     @allure.story("Customer's order history lists at least the seeded order, and is scoped to that customer")
     @allure.severity(allure.severity_level.CRITICAL)
@@ -114,6 +117,29 @@ class TestCustomerAccount:
                 f"per-user scoping query in account.orders."
             )
 
+    @allure.story("The orders CSV export lists exactly the orders the history table shows")
+    @allure.severity(allure.severity_level.NORMAL)
+    @pytest.mark.regression
+    def test_orders_csv_export_matches_the_order_history(self, page, env):
+        """Read-only: an export changes nothing, so no axis-2 marker.
+
+        The CSV is read over the session from the download's URL — the browser
+        itself never writes it (``FW_ACCEPT_DOWNLOADS`` is off) — and compared
+        with the table on the page: two independent renderings of the same
+        orders, so a dropped row, a reordering or a wrong total on either side
+        is caught.
+        """
+        catalog = AuthWorkflow(page).login_as_customer(env)
+        orders = catalog.navbar.open_orders()
+        table = orders.get_order_totals()
+        assert table, "the seeded order should give John at least one row to export"
+
+        with allure.step("Export CSV and compare it with the table"):
+            export = orders.export_csv()
+            assert export.header == ["Order #", "Date", "Items", "Total", "Status"]
+            assert [row["Order #"] for row in export.rows] == list(table)
+            assert {row["Order #"]: Decimal(row["Total"]) for row in export.rows} == table
+
     @allure.story("Customer can open detail of one of their own orders")
     @allure.severity(allure.severity_level.NORMAL)
     @pytest.mark.regression
@@ -149,6 +175,7 @@ class TestCustomerAccount:
             # produced by test_v2_order_status_transitions running before us.
             assert detail.get_status() in ORDER_STATUSES_V2
 
+    @allure.testcase("SM-TC-001")
     @allure.story("Newly placed order shows up in /account/orders")
     @allure.severity(allure.severity_level.CRITICAL)
     @pytest.mark.smoke
@@ -168,6 +195,7 @@ class TestCustomerAccount:
             assert orders.is_page_loaded()
             assert new_order_number in orders.get_visible_order_numbers()
 
+    @allure.testcase("SM-TC-004")
     @allure.story("Customer cannot read another customer's order — 403")
     @allure.severity(allure.severity_level.CRITICAL)
     @pytest.mark.regression

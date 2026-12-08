@@ -5,11 +5,11 @@ own counters and exposes the admin navbar via composition.
 """
 from __future__ import annotations
 
-import allure
-from playwright.sync_api import Locator, Page
+from playwright.sync_api import Locator, Page, expect
 
 from core.base_page import BasePage
 from core.page_factory import PageFactory
+from infrastructure.action_logging import reader_step
 from pages.components.admin_navbar import AdminNavbar
 from pages.components.flash_messages import FlashMessages
 
@@ -45,15 +45,19 @@ class AdminDashboardPage(BasePage):
     def is_page_loaded(self) -> bool:
         return self._title.is_visible()
 
+    def wait_until_loaded(self) -> "AdminDashboardPage":
+        expect(self._title).to_be_visible()
+        return self
+
     # ── Queries ──────────────────────────────────────────────
-    @allure.step("Get product count from dashboard")
+    @reader_step("Get product count from dashboard")
     def get_product_count(self) -> int:
         return int(self._stat_products_value.inner_text().strip())
 
-    @allure.step("Get order count from dashboard")
+    @reader_step("Get order count from dashboard")
     def get_order_count(self) -> int:
         return int(self._stat_orders_value.inner_text().strip())
 
-    @allure.step("Get customer count from dashboard")
+    @reader_step("Get customer count from dashboard")
     def get_customer_count(self) -> int:
         return int(self._stat_customers_value.inner_text().strip())

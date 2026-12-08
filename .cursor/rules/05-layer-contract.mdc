@@ -1,0 +1,41 @@
+---
+description: What each layer may NOT do — and the ban on inventing app controls
+alwaysApply: true
+---
+
+# Layer contract
+
+## 1. Never invent a control
+
+ShopMock's markup is in this repo. A selector, label, message or flow comes
+from `mock_app/v1/templates/`, `mock_app/v2/templates/` and the routes'
+`flash(...)` calls — read the template of the version you are writing for, not
+of the other one, and never write one from "how shops usually work". A control
+that exists on only one version belongs in that version's page object (v2:
+`pages/versions/v2/`).
+
+When a test needs a control no page object has, add the method from the
+template, or name the gap. The post-edit hook reports a call to a page-object
+method that is defined nowhere.
+
+## 2. Each layer's limits
+
+| Layer | Owns | Must never |
+|---|---|---|
+| `tests/e2e/` | assertions on **values** returned by page objects and workflows | `expect(...)`, `.locator(...)`, `get_by_*(...)` |
+| `pages/` | locators, actions, waits, readiness | `assert`; a public method that takes or returns a `Locator`; importing `workflows/` |
+| `workflows/` | journeys across pages | locators, `expect`, `assert` |
+| `core/` | the base classes | `assert` |
+
+`tests/test_layer_contract.py` enforces the table except the `Locator`
+signature cell, which only the post-edit hook checks; the hook also reports
+the guard's breaches as you type.
+
+**A public page-object method takes domain values (a SKU, a product name, a
+status) and returns values** — `list[str]`, `bool`, `Decimal`, another page
+object. The locator getters themselves are the one sanctioned public `Locator`:
+a named `@property`. A `Locator`-typed method forces the test to hold a locator,
+and a test holding one ends up asserting `.count() > 0`.
+
+Need something a test cannot reach? Add a **reader** (`get_visible_skus()`,
+`get_row_status(sku)`), not an element accessor.

@@ -19,7 +19,7 @@ from playwright.sync_api import Locator, expect
 
 from core.base_page import BasePage
 from core.page_factory import PageFactory
-from infrastructure.action_logging import named
+from infrastructure.action_logging import named, reader_step
 
 # Navigation targets: imported lazily INSIDE the methods that return them
 # (a module-level import would be a page-to-page cycle), so the names are
@@ -88,7 +88,7 @@ class CustomerNavbar(BasePage):
         """True if the Sign-in link is shown (anonymous state)."""
         return self._sign_in_link.is_visible()
 
-    @allure.step("Get signed-in username (navbar)")
+    @reader_step("Get signed-in username (navbar)")
     def get_signed_in_username(self) -> str:
         """Text on the user-menu toggle (full name of the signed-in user).
 
@@ -102,7 +102,7 @@ class CustomerNavbar(BasePage):
             .inner_text().strip()
         )
 
-    @allure.step("Get cart item count (navbar badge)")
+    @reader_step("Get cart item count (navbar badge)")
     def get_cart_item_count(self) -> int:
         """Number from the cart badge — 0 if the badge is absent.
 
@@ -133,7 +133,7 @@ class CustomerNavbar(BasePage):
         self._logout_button.click()
         login = PageFactory.create(LoginPage, self.page)
         self.page.wait_for_url(f"**{login.PATH}")
-        return login
+        return login.wait_until_loaded()
 
     @allure.step("Click cart")
     def click_cart(self) -> "CartPage":
@@ -142,7 +142,7 @@ class CustomerNavbar(BasePage):
         self._cart_link.click()
         cart = PageFactory.create(CartPage, self.page)
         self.page.wait_for_url(f"**{cart.PATH}")
-        return cart
+        return cart.wait_until_loaded()
 
     @allure.step("Click Shop (catalog) in navbar")
     def click_catalog(self) -> "CatalogPage":
@@ -151,7 +151,7 @@ class CustomerNavbar(BasePage):
         self._catalog_link.click()
         catalog = PageFactory.create(CatalogPage, self.page)
         self.page.wait_for_url(f"**{catalog.PATH}")
-        return catalog
+        return catalog.wait_until_loaded()
 
     @allure.step("Click brand (also goes to catalog)")
     def click_brand(self) -> "CatalogPage":
@@ -160,7 +160,7 @@ class CustomerNavbar(BasePage):
         self._brand_link.click()
         catalog = PageFactory.create(CatalogPage, self.page)
         self.page.wait_for_url(f"**{catalog.PATH}")
-        return catalog
+        return catalog.wait_until_loaded()
 
     @allure.step("Open profile from user menu")
     def open_profile(self) -> "ProfilePage":
@@ -170,7 +170,7 @@ class CustomerNavbar(BasePage):
         self._menu_profile.click()
         profile = PageFactory.create(ProfilePage, self.page)
         self.page.wait_for_url(f"**{profile.PATH}")
-        return profile
+        return profile.wait_until_loaded()
 
     @allure.step("Open my orders from user menu")
     def open_orders(self) -> "OrdersPage":
@@ -180,4 +180,4 @@ class CustomerNavbar(BasePage):
         self._menu_orders.click()
         orders = PageFactory.create(OrdersPage, self.page)
         self.page.wait_for_url(f"**{orders.PATH}")
-        return orders
+        return orders.wait_until_loaded()

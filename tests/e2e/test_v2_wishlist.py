@@ -54,6 +54,7 @@ class TestV2Wishlist:
                 catalog = p.navbar.click_catalog()
             assert catalog.navbar.get_wishlist_count() == 2
 
+    @allure.testcase("SM-TC-009")
     @allure.story("Remove item from wishlist page")
     @allure.severity(allure.severity_level.NORMAL)
     @pytest.mark.regression
@@ -71,42 +72,44 @@ class TestV2Wishlist:
             assert not wishlist.has_product(SKU_NOTEBOOK_A5)
             assert wishlist.is_empty()
 
+    @allure.testcase("SM-TC-008")
     @allure.story("Wishlist survives logout and re-login")
     @allure.severity(allure.severity_level.NORMAL)
     @pytest.mark.regression
     def test_wishlist_survives_logout_login(
-        self, page, v2_env, customer_with_empty_wishlist,
+        self, request, page, v2_env, customer_with_empty_wishlist,
     ):
         """Persistence round-trip: wishlist is stored server-side per user,
         not in browser session cookies.  Mirror of test_cart_survives_logout_login
         for v2's wishlist feature."""
         catalog = customer_with_empty_wishlist
-        wishlist = None  # Set after re-login; finally needs a reference.
+        wishlist = None  # Set after re-login; the finalizer reads it then.
 
-        try:
-            with allure.step("Add product to wishlist"):
-                product = catalog.open_product_by_sku(SKU_NOTEBOOK_A5)
-                product.click_add_to_wishlist()
-                assert product.is_in_wishlist()
-
-            with allure.step("Sign out — session cookie cleared"):
-                login = AuthWorkflow(page).logout(product)
-                assert login.is_page_loaded()
-
-            with allure.step("Sign back in as same customer"):
-                catalog2 = AuthWorkflow(page).login_as_customer(v2_env)
-                wishlist = catalog2.navbar.click_wishlist()
-
-            with allure.step("Wishlist preserved: still contains the SKU"):
-                assert wishlist.is_page_loaded()
-                assert wishlist.has_product(SKU_NOTEBOOK_A5)
-                # Equality (not >=1): catches a regression where the
-                # post-login wishlist accidentally reads another user's
-                # rows.  The fixture guarantees we started empty + added
-                # exactly one SKU, so the badge must be exactly 1.
-                # Symmetric with test_cart_survives_logout_login.
-                assert catalog2.navbar.get_wishlist_count() == 1
-        finally:
+        def clear_the_wishlist() -> None:
             with allure.step("Cleanup: clear the wishlist for the next test"):
                 if wishlist is not None and not wishlist.is_empty():
                     wishlist.clear_all_items()
+        request.addfinalizer(clear_the_wishlist)
+
+        with allure.step("Add product to wishlist"):
+            product = catalog.open_product_by_sku(SKU_NOTEBOOK_A5)
+            product.click_add_to_wishlist()
+            assert product.is_in_wishlist()
+
+        with allure.step("Sign out — session cookie cleared"):
+            login = AuthWorkflow(page).logout(product)
+            assert login.is_page_loaded()
+
+        with allure.step("Sign back in as same customer"):
+            catalog2 = AuthWorkflow(page).login_as_customer(v2_env)
+            wishlist = catalog2.navbar.click_wishlist()
+
+        with allure.step("Wishlist preserved: still contains the SKU"):
+            assert wishlist.is_page_loaded()
+            assert wishlist.has_product(SKU_NOTEBOOK_A5)
+            # Equality (not >=1): catches a regression where the
+            # post-login wishlist accidentally reads another user's
+            # rows.  The fixture guarantees we started empty + added
+            # exactly one SKU, so the badge must be exactly 1.
+            # Symmetric with test_cart_survives_logout_login.
+            assert catalog2.navbar.get_wishlist_count() == 1

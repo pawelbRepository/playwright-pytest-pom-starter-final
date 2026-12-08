@@ -19,7 +19,7 @@ from playwright.sync_api import Locator, expect
 
 from core.base_page import BasePage
 from core.page_factory import PageFactory
-from infrastructure.action_logging import named
+from infrastructure.action_logging import named, reader_step
 
 # Navigation targets: imported lazily INSIDE the methods that return them
 # (a module-level import would be a page-to-page cycle), so the names are
@@ -75,7 +75,7 @@ class AdminNavbar(BasePage):
         # rendered).
         return self._root.count() > 0
 
-    @allure.step("Get signed-in username (admin navbar)")
+    @reader_step("Get signed-in username (admin navbar)")
     def get_signed_in_username(self) -> str:
         """Text on the admin user-menu toggle (full name of the signed-in admin).
 
@@ -104,7 +104,7 @@ class AdminNavbar(BasePage):
         self._logout_button.click()
         login = PageFactory.create(AdminLoginPage, self.page)
         self.page.wait_for_url(f"**{login.PATH}")
-        return login
+        return login.wait_until_loaded()
 
     @allure.step("Open admin Products list")
     def open_products(self) -> "AdminProductsPage":
@@ -113,7 +113,7 @@ class AdminNavbar(BasePage):
         self._products_link.click()
         products = PageFactory.create(AdminProductsPage, self.page)
         self.page.wait_for_url(f"**{products.PATH}")
-        return products
+        return products.wait_until_loaded()
 
     @allure.step("Open admin Orders list")
     def open_orders(self) -> "AdminOrdersPage":
@@ -122,7 +122,7 @@ class AdminNavbar(BasePage):
         self._orders_link.click()
         orders = PageFactory.create(AdminOrdersPage, self.page)
         self.page.wait_for_url(f"**{orders.PATH}")
-        return orders
+        return orders.wait_until_loaded()
 
     @allure.step("Open admin Users list")
     def open_users(self) -> "AdminUsersPage":
@@ -131,7 +131,7 @@ class AdminNavbar(BasePage):
         self._users_link.click()
         users = PageFactory.create(AdminUsersPage, self.page)
         self.page.wait_for_url(f"**{users.PATH}")
-        return users
+        return users.wait_until_loaded()
 
     @allure.step("Open admin Dashboard")
     def open_dashboard(self) -> "AdminDashboardPage":
@@ -140,7 +140,7 @@ class AdminNavbar(BasePage):
         self._dashboard_link.click()
         dashboard = PageFactory.create(AdminDashboardPage, self.page)
         self.page.wait_for_url(f"**{dashboard.PATH}")
-        return dashboard
+        return dashboard.wait_until_loaded()
 
     # NOTE: ``open_categories`` is intentionally NOT defined here.
     # The Categories nav link only exists in the v2 admin navbar markup

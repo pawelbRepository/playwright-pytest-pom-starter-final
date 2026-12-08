@@ -14,19 +14,24 @@ Run it exactly like a test, with the same FW_* variables:
     $env:FW_USE_STORAGE_STATE = 'true'
     python check_session.py                      # ...injected session
 
-Add --headed to watch it, --url to point at a different SUT.
+The address AND the app version come from ``config/environments.json``, the
+same file the suite reads, via ``--env`` (default ``shopmock_v1``) — so the
+probe checks the SUT the tests would hit, with the page objects of that
+version.  Add --headed to watch it, --url to override just the address.
+
+    python check_session.py --env=shopmock_v2    # the v2 app, v2 page objects
 
 Exit codes, for a script that wraps this probe:
 
     0   signed in
     1   anonymous — no session was carried in
     2   the SUT answered 4xx/5xx; the verdict describes an error page, not you
+    3   the catalog did not load at all (nothing listening, wrong port, a
+        timeout, a TLS / certificate failure — the printed line says which)
 
-Two edges worth knowing before you branch on these.  An UNREACHABLE SUT (nothing
-listening, wrong port) is not code 2 — ``page.goto`` raises and Python exits 1,
-the same as the anonymous verdict.  And argparse also exits 2 on a usage error,
-so a mistyped flag looks like an HTTP error by code alone; the printed line
-tells them apart.
+One edge worth knowing before you branch on these: argparse also exits 2 on a
+usage error, so a mistyped flag looks like an HTTP error by code alone; the
+printed line tells them apart.
 
 Configuration is read exactly as the tests read it — the repo-root ``.env`` plus
 the ``FW_*`` typo sweep — so a mistyped ``FW_`` variable aborts this script with
@@ -36,15 +41,16 @@ run on defaults and report a misleading verdict.
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
 from dotenv import load_dotenv
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import Error as PlaywrightError, sync_playwright
 
-from config.settings import assert_known_env_vars, get_settings
+from config.settings import assert_known_env_vars, get_settings, override_settings
 from core.page_factory import PageFactory
-from core.types import Browser
+from core.types import AppVersion, Browser
 from infrastructure.browser_manager import (
     build_context_args,
     build_launch_args,
@@ -73,6 +79,12 @@ assert_known_env_vars()
 
 
 def main() -> int:
+    # A redirected stdout on Windows is in the console code page (cp1250,
+    # cp1252), which has no box-drawing characters: the verdict banner would
+    # raise UnicodeEncodeError and turn every exit code into 1 for a wrapper.
+    # (A replaced stdout — a StringIO in a test — has no reconfigure.)
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     # Raw formatter: the module docstring carries an exit-code table, and the
     # default formatter reflows it into one paragraph — the table is the half a
     # scripting caller actually needs from --help.
@@ -80,7 +92,14 @@ def main() -> int:
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("--url", default="http://localhost:5002")
+    parser.add_argument(
+        "--env", default="shopmock_v1",
+        help="environment key in config/environments.json (default: shopmock_v1)",
+    )
+    parser.add_argument(
+        "--url", default=None,
+        help="override the address (default: APP_URL of --env)",
+    )
     parser.add_argument("--headed", action="store_true", help="show the browser")
     parser.add_argument(
         "--pause", action="store_true",
@@ -88,7 +107,57 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    cfg = get_settings()
+    # The SUT address and version live in config/environments.json — the file
+    # the suite reads through ``--env`` — so the probe and the tests agree about
+    # WHICH app was checked and with WHICH page objects.  A hard-coded default
+    # URL used to point at v2 while the version stayed 1.0, so the probe read
+    # the v2 navbar with v1 selectors.  Read directly rather than importing
+    # ``tests/conftest.py::load_environment``: that module patches ``expect``
+    # and imports the whole suite on import, side effects a standalone probe
+    # has no business triggering.
+    cfg_path = _REPO_ROOT / "config" / "environments.json"
+    entry: dict | None = None
+    if cfg_path.exists():
+        # Every way this file can be wrong ends in parser.error (exit 2), like
+        # the suite's own UsageError — a traceback would exit 1, the code that
+        # means "anonymous".
+        try:
+            environments = json.loads(cfg_path.read_text(encoding="utf-8"))
+        except ValueError as exc:
+            parser.error(f"{cfg_path} is not valid JSON: {exc}")
+        entry = environments.get(args.env) if isinstance(environments, dict) else None
+        if not isinstance(entry, dict):
+            parser.error(f"environment {args.env!r} is not in {cfg_path}")
+    elif args.url is None:
+        parser.error(
+            f"{cfg_path} not found — copy config/environments.example.json to it, "
+            f"or pass --url explicitly."
+        )
+    url = (args.url or (entry or {}).get("APP_URL") or "").strip()
+    if not url:
+        parser.error(f"environment {args.env!r} has no APP_URL in {cfg_path}")
+
+    # INSTALLED as the singleton, not a local copy: ``PageFactory.create`` and
+    # ``BasePage.__init__`` read ``get_settings()`` for the version and the
+    # timeout tiers.  ``env_name`` is what the ``settings`` fixture puts there
+    # from ``--env``, and the profile directory is named after it — without it
+    # the probe would read ``.browser-profile`` while a test run uses
+    # ``.browser-profile-shopmock_v1``, and report ANONYMOUS for a session that
+    # exists.
+    update: dict = {"env_name": args.env}
+    if entry is not None:
+        # Required, as the suite requires it (``Environment.from_dict``): a
+        # missing version must not quietly become FW_APP_VERSION's 1.0 and read
+        # a v2 app with v1 selectors.
+        try:
+            update["app_version"] = AppVersion(str(entry.get("APP_VERSION") or "").strip())
+        except ValueError:
+            parser.error(
+                f"environment {args.env!r} has APP_VERSION={entry.get('APP_VERSION')!r} "
+                f"in {cfg_path}; expected one of {[v.value for v in AppVersion]}"
+            )
+    cfg = get_settings().model_copy(update=update)
+    override_settings(cfg)
     profile_dir = cfg.profile_dir(_REPO_ROOT)
 
     # The banner must report what will ACTUALLY carry the session, not what was
@@ -108,6 +177,7 @@ def main() -> int:
     # is None both for a bundled Chromium and for an engine that has no
     # channels, and printing 'bundled chromium' under FW_BROWSER=firefox was
     # simply false.
+    print(f"  environment        : {args.env} (version {cfg.app_version.value}) at {url}")
     print(f"  channel            : "
           f"{cfg.launch_channel() or f'bundled {cfg.browser.value}'}")
     print(f"  browser profile    : {profile_dir or 'off (throw-away context)'}")
@@ -146,7 +216,7 @@ def main() -> int:
             # profile that will never read it.  Same gate as
             # tests/conftest.py::context.
             if cfg.browser == Browser.CHROMIUM:
-                silence_profile_prompts(profile_dir)
+                silence_profile_prompts(profile_dir, cfg.downloads_dir(_REPO_ROOT))
             context = browser_type.launch_persistent_context(str(profile_dir), **merged)
             browser = None
         else:
@@ -154,7 +224,17 @@ def main() -> int:
             context = browser.new_context(**context_args)
 
         page = context.pages[0] if context.pages else context.new_page()
-        response = page.goto(f"{args.url.rstrip('/')}{CatalogPage.PATH}")
+        try:
+            response = page.goto(f"{url.rstrip('/')}{CatalogPage.PATH}")
+        except PlaywrightError as exc:
+            print(f"  UNREACHABLE — {(str(exc).splitlines() or [type(exc).__name__])[0]}")
+            print("  The catalog page did not load (no answer, a timeout or a TLS / "
+                  "certificate failure — the line above says which): is the app "
+                  "running, and is --env / --url right?")
+            context.close()
+            if browser:
+                browser.close()
+            return 3
 
         # A wrong --url port or a renamed catalog route still RENDERS something —
         # an error page, which carries no navbar — and the probe below then reports
@@ -195,12 +275,10 @@ def main() -> int:
     # session, and a
     # scripting caller must be able to tell the two apart.
     #
-    # Two honest caveats, because this is a published contract (RUNNING.md):
-    # an UNREACHABLE SUT is a different case — ``page.goto`` raises out of
-    # ``main()``, so Python exits 1, the same code as the anonymous verdict.  And
+    # One honest caveat, because this is a published contract (RUNNING.md):
     # argparse also exits 2 on a usage error, so a mistyped flag is
     # indistinguishable from an HTTP error by exit code alone; the printed line
-    # above is what separates them.
+    # above is what separates them.  An UNREACHABLE SUT returned 3 further up.
     if http_error is not None:
         return 2
     return 0 if signed_in else 1

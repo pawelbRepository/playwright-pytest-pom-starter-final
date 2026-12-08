@@ -72,6 +72,7 @@ class TestCheckout:
             cart_after = confirmation.navbar.click_cart()
             assert cart_after.is_empty(), "Cart should be empty after checkout"
 
+    @allure.testcase("SM-TC-003")
     @allure.story("Checkout on an empty cart bounces back to the catalog")
     @allure.severity(allure.severity_level.NORMAL)
     @pytest.mark.regression
@@ -119,6 +120,7 @@ class TestCheckout:
             assert catalog.flash.has_any(), "empty-cart bounce carried no flash at all"
             assert CheckoutMessages.EMPTY_CART in catalog.flash.get_first_message_text()
 
+    @allure.testcase("SM-TC-002")
     @allure.story("Express delivery adds its shipping cost to the order total")
     @allure.severity(allure.severity_level.NORMAL)
     @pytest.mark.regression
@@ -156,6 +158,7 @@ class TestCheckout:
             assert confirmation.is_page_loaded()
             assert confirmation.get_total_value() == subtotal + EXPRESS_SHIPPING_COST
 
+    @allure.testcase("SM-TC-005")
     @allure.story("A cart coupon lands on the placed order as a discount")
     @allure.severity(allure.severity_level.NORMAL)
     @pytest.mark.regression

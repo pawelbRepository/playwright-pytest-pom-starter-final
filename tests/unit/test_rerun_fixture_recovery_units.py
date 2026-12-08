@@ -62,6 +62,12 @@ class TestRerunAfterFixtureFailure:
     def test_fixture_failure_reruns_cleanly(self, tmp_path):
         # Run in a throw-away rootdir so this repo's pytest.ini / conftest.py play
         # no part — the behaviour under test belongs to pytest + rerunfailures.
+        #
+        # The empty ini is what makes that true: ``tmp_path`` lives INSIDE the
+        # repo (conftest points PYTEST_DEBUG_TEMPROOT at ``.pytest-tmp``), so
+        # without an inifile of its own the subprocess resolves rootdir back to
+        # this repo and inherits every flag in our ``addopts``.
+        (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
         (tmp_path / "test_flaky_fixture.py").write_text(
             _FLAKY_FIXTURE_MODULE, encoding="utf-8"
         )

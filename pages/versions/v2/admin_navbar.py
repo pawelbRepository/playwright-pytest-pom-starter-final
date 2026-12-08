@@ -80,4 +80,4 @@ class V2AdminNavbar(AdminNavbar):
         self._categories_link.click()
         categories = PageFactory.create(AdminCategoriesPage, self.page)
         self.page.wait_for_url(f"**{categories.PATH}")
-        return categories
+        return categories.wait_until_loaded()

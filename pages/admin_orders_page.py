@@ -15,7 +15,7 @@ from core.base_page import BasePage
 from core.page_factory import PageFactory
 from pages.components.admin_navbar import AdminNavbar
 from pages.components.flash_messages import FlashMessages
-from infrastructure.action_logging import named
+from infrastructure.action_logging import named, reader_step
 from utils.selector_escape import xpath_literal
 
 # Navigation targets: imported lazily INSIDE the methods that return them
@@ -85,11 +85,15 @@ class AdminOrdersPage(BasePage):
     def is_page_loaded(self) -> bool:
         return self._title.is_visible()
 
+    def wait_until_loaded(self) -> "AdminOrdersPage":
+        expect(self._title).to_be_visible()
+        return self
+
     def is_empty(self) -> bool:
         # Instant DOM check — see CartPage.is_empty docstring.
         return self._empty.count() > 0
 
-    @allure.step("Get visible order numbers (admin)")
+    @reader_step("Get visible order numbers (admin)")
     def get_visible_order_numbers(self) -> list[str]:
         """Return every order number in the admin table, in DOM order.
 
@@ -109,7 +113,7 @@ class AdminOrdersPage(BasePage):
             for r in self._row_any.all()
         ]
 
-    @allure.step("Get visible customer emails (admin orders)")
+    @reader_step("Get visible customer emails (admin orders)")
     def get_visible_customer_emails(self) -> list[str]:
         """Return the customer email on every admin order row, in DOM order.
 
@@ -142,5 +146,4 @@ class AdminOrdersPage(BasePage):
         view_btn.click()
         detail = PageFactory.create(AdminOrderDetailPage, self.page)
         # Detail page has no static PATH (order id in URL); sync on its card.
-        expect(detail._card).to_be_visible()
-        return detail
+        return detail.wait_until_loaded()

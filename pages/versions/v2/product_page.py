@@ -14,7 +14,7 @@ from playwright.sync_api import Locator, expect
 from core.page_factory import version_page
 from core.types import AppVersion
 from pages.product_page import ProductPage
-from infrastructure.action_logging import named
+from infrastructure.action_logging import named, reader_step
 from utils.selector_escape import css_string
 
 
@@ -133,7 +133,7 @@ class V2ProductPage(ProductPage):
         # Template renders EITHER the reviews list OR the empty-state.
         return self._reviews_list.count() > 0
 
-    @allure.step("Get review count")
+    @reader_step("Get review count")
     def get_review_count(self) -> int:
         if not self.has_reviews():
             return 0

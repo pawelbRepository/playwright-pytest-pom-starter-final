@@ -8,11 +8,13 @@ what is genuinely cross-cutting:
 
 * **Navigation + readiness** — ``open`` (with HTTP-status guard) /
   ``navigate_to`` / ``navigate_to_and_wait`` (web-first ``wait_for_url``) and the
-  ``PATH`` / ``is_page_loaded`` contract, swept at class-definition time.
+  ``PATH`` / ``is_page_loaded`` / ``wait_until_loaded`` contract, swept at
+  class-definition time.
 * **Action-log naming** — every ``@property`` returning a ``Locator`` is
   auto-tagged with its variable name (see ``_tag_locator_properties``), so the
   action / locate trail prints ``[element name]`` with no per-page work.
-* **Page-level native helpers** — dialog handling and multi-tab management.
+* **Page-level native helpers** — dialog handling, multi-tab management, and
+  reading a file the SUT hands over (``_download_via`` / ``keep_downloaded_*``).
 
 Timeouts are expressed in **seconds** at the public boundary and converted to
 Playwright's milliseconds via ``_ms``.  Named tiers (``FW_*``) let page objects
@@ -21,9 +23,14 @@ reference ``self._page_load_timeout`` instead of raw ms literals.
 
 from __future__ import annotations
 
+import base64
+import codecs
 import functools
 import logging
+import urllib.request
 import warnings
+from datetime import datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Self, TypeVar
 from urllib.parse import urlparse
 
@@ -39,6 +46,23 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
+
+# Path(__file__) = <repo>/core/base_page.py  →  parents[1] = <repo>.  Same
+# derivation tests/conftest.py uses: a relative FW_DOWNLOAD_DIR must land in
+# the repo whatever directory pytest was started from.
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+
+# A blob: URL exists only inside the tab, so the page reads it — and answers in
+# base64: a JSON array of byte numbers costs up to four characters per byte over
+# the driver, which turns a few-MB export into tens of MB of JSON.
+_READ_BLOB_AS_BASE64 = """async (url) => {
+    const bytes = new Uint8Array(await (await fetch(url)).arrayBuffer());
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    }
+    return btoa(binary);
+}"""
 
 
 class NavigationHTTPError(RuntimeError):
@@ -104,8 +128,17 @@ class BasePage:
     # don't override ``is_page_loaded`` (e.g. abstract form-page parents).
     __skip_is_page_loaded_check__: bool = False
 
+    # Opt-out flag for the ``__init_subclass__`` wait_until_loaded WARNING only.
+    # Meant for a PATH-marked stub outside ``pages/`` (a test double that is
+    # never navigated to): ``navigate_to_and_wait`` still calls the method and
+    # the BasePage stub still raises, and ``tests/test_readiness_contract.py``
+    # still requires the method of every PATH page in ``pages/`` — no flag
+    # exempts a real page from that.
+    __skip_wait_until_loaded_check__: bool = False
+
     def __init_subclass__(cls, **kwargs) -> None:
-        """Sanity sweep: warn if a navigable subclass forgot ``is_page_loaded``.
+        """Sanity sweep: warn if a navigable subclass forgot ``is_page_loaded``
+        or ``wait_until_loaded``.
 
         Fires once at class-definition (import) time — converts a silent
         URL-only-readiness fallback into a ``UserWarning`` that surfaces in
@@ -149,6 +182,21 @@ class BasePage:
                 stacklevel=2,
             )
 
+        if (
+            not cls.__dict__.get("__skip_wait_until_loaded_check__", False)
+            and not overridden("wait_until_loaded")
+        ):
+            warnings.warn(
+                f"{cls.__module__}.{cls.__name__} defines PATH={own_path!r} but "
+                f"does not override wait_until_loaded(), so navigating here "
+                f"raises NotImplementedError at runtime. Override "
+                f"wait_until_loaded() to block on a page-unique element, or set "
+                f"__skip_wait_until_loaded_check__ = True on this class to "
+                f"suppress this warning.",
+                UserWarning,
+                stacklevel=2,
+            )
+
     def __init__(self, page: "Page", timeout: float | None = None) -> None:
         self._page = page
         settings = get_settings()
@@ -158,6 +206,10 @@ class BasePage:
         # the short optional-element wait; ``page_load`` bounds navigation.
         self._probe_timeout = settings.probe_timeout
         self._page_load_timeout = settings.page_load_timeout
+        # Where :meth:`keep_downloaded_text` / ``_bytes`` file what the SUT hands
+        # us, and whether :meth:`_download_via` may read the browser's own copy.
+        self._download_dir = settings.downloads_dir(_REPO_ROOT)
+        self._accept_downloads = settings.accept_downloads
         # Playwright tracks ms internally — set the page-level default so callers
         # that omit ``timeout=`` inherit ``settings.default_timeout``.
         #
@@ -262,7 +314,8 @@ class BasePage:
         return self.open(url)
 
     def navigate_to_and_wait(self, base_url: str, *, timeout: float | None = None) -> Self:
-        """Open ``base_url + PATH`` and confirm the URL settled on ``PATH``.
+        """Open ``base_url + PATH``, confirm the URL settled on ``PATH``, then
+        block on the page's own ``wait_until_loaded()``.
 
         ``open()`` uses ``wait_until='domcontentloaded'``, which already follows
         the SUT's server-side 302 chain, so ``page.url`` is normally settled the
@@ -271,7 +324,8 @@ class BasePage:
         ``wait_for_url`` to the 30 s page-load tier that only ever pays off — for
         the full tier — on a mis-landing.  The brief grace below still
         covers a genuinely-pending redirect; ``timeout`` (default: probe tier)
-        caps it.
+        caps it.  The right URL is not a rendered page (a client-rendered SUT
+        paints the anchor later), hence the readiness wait on top.
         """
         self.navigate_to(base_url)
 
@@ -304,7 +358,8 @@ class BasePage:
         _landed.__name__ = f"path == {expected!r}"
 
         if _landed(self._page.url):
-            return self  # common case: server-side 302 already resolved by goto
+            # Common case: the server-side 302 already resolved inside goto.
+            return self.wait_until_loaded()
         try:
             self._page.wait_for_url(
                 _landed,
@@ -322,16 +377,37 @@ class BasePage:
                 f"Navigation landed on {got!r}, expected {expected!r} "
                 f"(opened {base_url.rstrip('/')}{self.PATH})."
             ) from exc
-        return self
+        return self.wait_until_loaded()
 
     def is_page_loaded(self) -> bool:
-        """Page-readiness anchor.  Override in each navigable page object.
+        """Page-readiness SNAPSHOT.  Override in each navigable page object.
 
         Default trusts the URL-path match alone (returns ``True``).  Each
         concrete page should override to anchor on a page-unique element
-        (e.g. ``return self._title.is_visible()``).
+        (e.g. ``return self._title.is_visible()``).  It answers "is it rendered
+        right now?" without waiting — use it after something already waited
+        (``wait_until_loaded``), never as the wait itself.
         """
         return True
+
+    def wait_until_loaded(self) -> Self:
+        """Blocking readiness wait.  Override in every page object a test can
+        land on — with or without a ``PATH``.
+
+        ``navigate_to_and_wait`` and every action that navigates to a page
+        return the destination through this, so the contract is
+        declared on the base.  There is no safe generic wait (each page anchors
+        on its own page-unique element — the same one ``is_page_loaded`` reads),
+        so the base raises instead of silently not waiting: a
+        ``NotImplementedError`` (which IS a ``RuntimeError``, the framework's
+        programmer-contract signal) at the cause, with guidance.
+        """
+        raise NotImplementedError(
+            f"{type(self).__module__}.{type(self).__name__} does not override "
+            f"wait_until_loaded(). Every navigation destination must block on "
+            f"a page-unique element and return self, e.g. "
+            f"``expect(self._title).to_be_visible(); return self``."
+        )
 
     @allure.step("Refresh page")
     def refresh(self) -> None:
@@ -420,6 +496,103 @@ class BasePage:
         finally:
             self._page.remove_listener("dialog", handler)
         return result, captured.get("message", "")
+
+    # ── Files the SUT hands us ───────────────────────────────
+    def _download_via(self, trigger: "Callable[[], object]") -> tuple[str, bytes]:
+        """Run *trigger* (the click that starts a download) and return the file
+        as ``(suggested_filename, content)``.
+
+        ``FW_ACCEPT_DOWNLOADS`` is off by default (see ``Settings``), so the
+        browser cancels the download; the ``download`` event still fires and
+        still carries the URL, and the content is read from there instead: a
+        ``data:`` URL is decoded here, a ``blob:`` URL — which only exists in
+        the tab — is read by the page, and an http(s) URL is fetched again
+        over the context's own ``request`` (same cookies as the page, so an
+        authenticated export works).  That last one is a GET replay: an export
+        the SUT produces only for a POST, or a one-time link the browser's own
+        request already used up, cannot be read that way.  That is what
+        ``FW_ACCEPT_DOWNLOADS=true`` is for — with it on, the browser's own
+        copy is read instead.
+
+        Private and callable-taking on purpose: a page object wraps it in a
+        public method that returns DATA (rows, text), never a ``Download``.
+        """
+        with self._page.expect_download(timeout=self._ms(self._page_load_timeout)) as info:
+            trigger()
+        download = info.value
+        name, url = download.suggested_filename, download.url
+        if self._accept_downloads:
+            return name, Path(download.path()).read_bytes()
+        if url.startswith("data:"):
+            with urllib.request.urlopen(url) as response:  # data: handler, no network
+                return name, response.read()
+        if url.startswith("blob:"):
+            try:
+                encoded = self._page.evaluate(_READ_BLOB_AS_BASE64, url)
+            except Exception as exc:
+                raise RuntimeError(
+                    f"Download {name!r} is no longer readable from the page ({url}): "
+                    f"an app that revokes its blob: URL right after the click leaves "
+                    f"nothing to fetch.  Set FW_ACCEPT_DOWNLOADS=true to read the "
+                    f"browser's own copy instead."
+                ) from exc
+            return name, base64.b64decode(encoded)
+        response = self._page.context.request.get(url, timeout=self._ms(self._page_load_timeout))
+        try:
+            if not response.ok:
+                raise RuntimeError(
+                    f"Download {name!r} could not be fetched: HTTP {response.status} for {url}"
+                )
+            return name, response.body()
+        finally:
+            response.dispose()
+
+    def keep_downloaded_text(self, file_name: str, text: str) -> str:
+        """Save *text* as *file_name* under ``FW_DOWNLOAD_DIR``; return the path.
+
+        The copy a HUMAN can open afterwards, in ``downloads/<env>/`` — per
+        environment, not per run: the next run of the same environment
+        replaces a file of the same name.  Takes the TEXT a caller already
+        holds rather than a ``Download``: writing through ``Download.save_as``
+        is the browser disk write that ``accept_downloads`` exists to avoid,
+        and a ``Download`` is a Playwright handle no public page-object method
+        may accept anyway.
+
+        Exactly one UTF-8 BOM, so a saved CSV opens in Excel like a
+        hand-downloaded one (a BOM the text already carries is not doubled),
+        and line endings exactly as given.  Saving goes through
+        :meth:`keep_downloaded_bytes`, so it shares its never-fail rule.
+        """
+        return self.keep_downloaded_bytes(
+            file_name, codecs.BOM_UTF8 + text.lstrip("\ufeff").encode("utf-8"),
+        )
+
+    def keep_downloaded_bytes(self, file_name: str, data: bytes) -> str:
+        """Save *data* as *file_name* under ``FW_DOWNLOAD_DIR``; return the path.
+
+        The binary twin of :meth:`keep_downloaded_text`, for a format (XLSX,
+        PDF, …) whose bytes a ``str`` round trip would corrupt.
+
+        A copy for a human must never fail the test.  Windows locks a file
+        that is open in Excel, so last run's ``orders.csv`` left open would
+        make this write raise: on ``OSError`` the copy goes to a unique name
+        beside it instead, and if even that fails the test goes on with a
+        warning and ``""``.  Returns ``str``, not ``Path``, so a caller can log
+        or attach it without the framework promising a filesystem type.
+        """
+        target = self._download_dir / file_name
+        stamp = f"{datetime.now():%Y%m%d-%H%M%S-%f}"
+        unique = target.with_name(f"{target.stem}_{stamp}{target.suffix}")
+        for candidate in (target, unique):
+            try:
+                candidate.parent.mkdir(parents=True, exist_ok=True)
+                candidate.write_bytes(data)
+            except OSError as exc:
+                logger.warning("Could not save downloaded %s to %s: %s", file_name, candidate, exc)
+                continue
+            logger.info("Saved downloaded %s to %s", file_name, candidate)
+            return str(candidate)
+        return ""
 
     # ── Window / tab management ──────────────────────────────
     @property

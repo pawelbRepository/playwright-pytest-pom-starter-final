@@ -69,6 +69,10 @@ class RegisterPage(BasePage):
         # on /login and /admin/login, so they aren't discriminating.
         return self._submit_button.is_visible()
 
+    def wait_until_loaded(self) -> "RegisterPage":
+        expect(self._submit_button).to_be_visible()
+        return self
+
     # ── Actions ──────────────────────────────────────────────
     @allure.step("Fill registration form")
     def fill(
@@ -121,7 +125,8 @@ class RegisterPage(BasePage):
                 self._probe_timeout,
                 self.PATH,
             )
-        return catalog
+            return catalog
+        return catalog.wait_until_loaded()
 
     @allure.step("Submit registration (expecting failure)")
     def submit_expecting_failure(self) -> "RegisterPage":
