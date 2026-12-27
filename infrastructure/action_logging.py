@@ -77,14 +77,21 @@ from __future__ import annotations
 
 import logging
 import os
+import re
+import sys
 import time
+from contextlib import contextmanager, suppress
 from functools import wraps
 from typing import TYPE_CHECKING, ParamSpec, TypeVar
 
-from playwright.sync_api import Keyboard, Locator, Page
+from playwright.sync_api import (
+    APIRequestContext, Keyboard, Locator, Page,
+)
 
 import allure
+from allure_commons import hookimpl, plugin_manager
 from config.settings import get_settings
+from utils.secret import Secret, hide_secrets, known_secrets, remember_secret
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -97,8 +104,9 @@ logger = logging.getLogger("core.actions")
 _PATCHED = False
 # Selectors containing any of these have their FILLED value masked in the log.
 # Substring match over selector + variable name, so keep tokens collision-safe:
-# "pin" (spinner/pinned) and "auth" (author/authorize) are deliberately NOT
-# listed — they would keyword-mask ordinary fields.
+# "auth" (author/authorize) and "code" (coupon, zip) are deliberately NOT listed —
+# they would keyword-mask ordinary fields.  "pin", "otp" and "ssn" are looked for as
+# words (``_SHORT_SECRETS``), because of spinner, hotPrice and businessName.
 #
 # TWO tiers (user decision 2026-07-23): SECRETS are masked ALWAYS (password /
 # card / token); PERSONAL data (email / name / address / phone) is masked
@@ -119,7 +127,8 @@ _PATCHED = False
 # selector, since ``_mask_loc`` searches selector and label together).
 _SECRETS = (
     "password", "passwd", "pwd", "cvv", "cvc", "secret",
-    "token", "otp", "passphrase", "ssn", "mfa", "apikey", "api_key",
+    "token", "passphrase", "mfa", "apikey", "api_key",
+    "one-time-code", "hasło", "haslo", "passwort", "kennwort",
     # Payment card — QUALIFIED: the bare "card" token masked UI "card"
     # layout reads (wishlist-card, admin-order-detail-card, order numbers/SKUs).
     # These match the payment number/expiry fields + the review summary, never a
@@ -127,6 +136,11 @@ _SECRETS = (
     "card_number", "card-number", "card number", "cardnumber",
     "payment-card", "payment card", "expiry", "card-expiry", "card_expiry",
 )
+# Only where a word starts or ends, or before what such a field is called (``loginotpcode``).
+_SHORT_SECRETS = re.compile(
+    r"(?<![a-z])(?:pin(?![a-z])|t?otp|ssn)|(?:otp|ssn)(?=$|[^a-z]|code|input|field|box)"
+)
+_NEW_WORD = re.compile(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")    # userPin, PINCode
 _PERSONAL = (
     "email", "address", "street", "shipping",
     # ``shipping`` covers the ORDER SUMMARY reads (``#order-detail-shipping`` /
@@ -134,7 +148,7 @@ _PERSONAL = (
     # address.  Without it the same address was asterisked on the review page
     # (``review-shipping-address`` matches ``address``) and printed in full on
     # the confirmation page one step later.  Checked against every selector in
-    # ``pages/`` (275 ``locator(...)`` sites plus the 56 row-relative string
+    # ``pages/`` (the ``locator(...)`` sites plus the row-relative string
     # templates they compose):
     # every other ``shipping`` hit is either a PII form field or a non-value
     # element (the form container, read as a bool; the submit button, clicked).
@@ -256,8 +270,8 @@ def reader_step(title: str) -> "Callable[[Callable[P, T]], Callable[P, T]]":
 #: WTForms validation string — the exact text its tests assert on — and the word
 #: "password" in the form id put it behind asterisks on every run, knob or no
 #: knob.  Same shape as the qualified ``card`` tokens above, one level up.
-#: Measured over every selector in ``pages/`` — the 275 ``locator(...)`` sites
-#: plus the 56 row-relative string templates they compose: exactly ONE matches (the
+#: Measured over every selector in ``pages/`` — the ``locator(...)`` sites
+#: plus the row-relative string templates they compose: exactly ONE matches (the
 #: change-password error text above), and no input field is in scope, so this
 #: cannot unmask a real secret.
 _MESSAGE_ELEMENTS = ("text-danger", "invalid-feedback", "form-text")
@@ -274,7 +288,8 @@ def _is_sensitive(haystack: str) -> bool:
     low = haystack.lower()
     if any(marker in low for marker in _MESSAGE_ELEMENTS):
         return False
-    return any(tok in low for tok in _sensitive_tokens())
+    words = _NEW_WORD.sub(" ", haystack).lower()
+    return bool(_SHORT_SECRETS.search(words)) or any(tok in low for tok in _sensitive_tokens())
 
 
 def _mask(selector: str, value: str) -> str:
@@ -292,6 +307,220 @@ def _mask_loc(loc: "Locator", value: str) -> str:
     return _mask(haystack, str(value))
 
 
+_HIDING_SECRETS = False
+
+
+def _remember_typed_secret(loc: "Locator", value: object) -> None:
+    """Note what is about to be typed into a secret field.  A ``Secret`` is known already."""
+    haystack = f"{_selector(loc)} {getattr(loc, '_fw_name', '') or ''}"
+    if isinstance(value, str) and _is_sensitive(haystack):
+        remember_secret(value)
+
+
+# Playwright prints a header as "    - x-api-key: ...".  Without the dash "token: must not be
+# empty" is the message of an error.
+_AUTH_HEADER = re.compile(
+    r"^([^\w\n]*+(?:(?:proxy-|set-)?(?:cookie|authorization)|(?<=- )[\w-]*(?:token|api-?key)): ).+$",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _clean(text: str) -> str:
+    """*text* without secrets, tokens and the session a failed API call prints.
+
+    A failed ``expect`` ends with an "Aria snapshot": the page as text, with what the
+    fields hold.  The snapshot escapes and collapses some characters, so it is dropped
+    when a secret made of them is still recognisable, and with ``FW_MASK_PERSONAL_DATA``
+    always.
+    """
+    def bare(text: str) -> str:
+        return re.sub(r'[\s"\\]', "", text)
+
+    text, header, snapshot = hide_secrets(_AUTH_HEADER.sub(r"\1****", text)).partition("\nAria snapshot:")
+    escaped = [bare(secret) for secret in known_secrets if bare(secret) != secret] if header else []
+    if header and (
+        get_settings().mask_personal_data or any(secret in bare(snapshot) for secret in escaped)
+    ):
+        snapshot = " withheld"
+    return text + header + snapshot
+
+
+def _cleaned(value: object) -> object:
+    """*value* with every text in it cleaned: a list, a dict, or a part of a result or a report."""
+    if isinstance(value, str):
+        return _clean(value)
+    if isinstance(value, dict):
+        return {name: _cleaned(part) for name, part in value.items()}
+    if isinstance(value, (list, tuple)):
+        make = getattr(type(value), "_make", type(value))   # of a named tuple
+        return make([_cleaned(part) for part in value])
+    if type(value).__module__.startswith(("allure_commons.", "_pytest.")) and hasattr(value, "__dict__"):
+        for name, part in vars(value).items():
+            setattr(value, name, _cleaned(part))
+    return value
+
+
+@contextmanager
+def _never_fatal(what: str):
+    """A gate that meets something odd says so, and lets the run go on."""
+    try:
+        yield
+    except Exception:
+        logger.warning("Secrets may be left in %s: it could not be cleaned", what, exc_info=True)
+
+
+def hide_in_exception(exc: BaseException | None) -> None:
+    """Clean an exception and those it was raised from, before pytest writes them down.
+
+    Cleaning the report is not enough: pytest cuts the text into lines there, and the page
+    a failed ``expect`` quotes is recognised only as a whole.
+    """
+    seen: set[int] = set()
+    waiting = [exc]
+    while waiting:
+        exc = waiting.pop()
+        if exc is None or id(exc) in seen:
+            continue
+        seen.add(id(exc))
+        waiting += [exc.__cause__, exc.__context__, *getattr(exc, "exceptions", ())]
+        with _never_fatal(f"a {type(exc).__name__}"):
+            exc.args = tuple(_clean(arg) if isinstance(arg, str) else arg for arg in exc.args)
+            for name in ("_message", "msg"):    # what Playwright's ``Error`` and ``pytest.fail`` print
+                if isinstance(getattr(exc, name, None), str):
+                    setattr(exc, name, _clean(getattr(exc, name)))
+            if notes := getattr(exc, "__notes__", None):
+                exc.__notes__ = [_clean(note) for note in notes]
+
+
+def hide_in_report(report) -> None:
+    """Clean the report of a test: its traceback, also the arguments ``--tb=long`` adds, what
+    the test printed and what ``record_property`` puts into a JUnit file."""
+    with _never_fatal("the report of pytest"):
+        report.longrepr = _cleaned(report.longrepr)
+        report.sections = [(title, _clean(text)) for title, text in report.sections]
+        report.user_properties = [(name, _cleaned(value)) for name, value in report.user_properties]
+        if context := getattr(report, "context", None):     # what ``subtests.test`` was given
+            for name in ("msg", "kwargs"):
+                object.__setattr__(context, name, _cleaned(getattr(context, name)))
+
+
+class _AllureGate:
+    """Every result passes here on its way to the disk: titles, parameters and errors of
+    tests, steps and fixtures, the project's own ones too."""
+
+    @hookimpl(tryfirst=True)
+    def report_result(self, result) -> None:
+        with _never_fatal("a result of Allure"):
+            _cleaned(result)
+
+    @hookimpl(tryfirst=True)
+    def report_container(self, container) -> None:
+        with _never_fatal("a fixture of Allure"):
+            _cleaned(container)
+
+
+def _hide_in_the_log() -> None:
+    """Clean every log record, whoever writes it, and the exception it carries."""
+    make_record = logging.getLogRecordFactory()
+
+    def make_clean_record(*args, **kwargs) -> logging.LogRecord:
+        record = make_record(*args, **kwargs)
+        with suppress(Exception):   # a wrong format string is reported where it is printed
+            text = record.getMessage()
+            if (clean := _clean(text)) != text:
+                record.msg, record.args = clean, None
+        if record.exc_info:     # a formatter takes this text instead of making its own
+            record.exc_text = _clean(logging.Formatter().formatException(record.exc_info))
+        return record
+
+    logging.setLogRecordFactory(make_clean_record)
+
+
+def _hide_typed_secret(exc: Exception, loc: "Locator", value: object) -> None:
+    """Take a secret out of the exception a failed ``fill`` / ``type`` raised.
+
+    Playwright repeats the typed value in its call log (``- fill("<password>")``),
+    so the console, test.log and both reports would print it.  Other values stay
+    readable, because the text that could not be typed often explains the failure
+    — unless ``FW_LOG_LOCATE_VALUES=false`` hides them all.
+    """
+    if not isinstance(value, str) or not value:
+        return
+    haystack = f"{_selector(loc)} {getattr(loc, '_fw_name', '') or ''}"
+    if not (
+        isinstance(value, Secret)
+        or _is_sensitive(haystack)
+        or not get_settings().log_locate_values
+    ):
+        return
+    # Concatenation reads the raw text; an f-string of a Secret would give ****.
+    # With its quotes, so that a password "admin" does not blank out /admin/login.
+    quoted = '"' + value + '"'
+    exc.args = tuple(
+        arg.replace(quoted, '"****"') if isinstance(arg, str) else arg for arg in exc.args
+    )
+    if isinstance(getattr(exc, "_message", None), str):  # what ``Error.message`` returns
+        exc._message = exc._message.replace(quoted, '"****"')
+
+
+def enable_secret_hiding() -> None:
+    """Keep secrets and tokens out of everything a run leaves behind.  Idempotent.
+
+    There are three ways out, and each has one gate: a log record (here), a result of
+    Allure (here) and the report of pytest (``pytest_runtest_makereport`` in conftest).
+    So a step, a log line or an assertion a project adds is covered as well.
+
+    Separate from the action log on purpose: it has to work with ``FW_LOG_ACTIONS=false``
+    too.
+    """
+    global _HIDING_SECRETS
+    if _HIDING_SECRETS:
+        return
+
+    def _guard(name: str, keyword: str) -> None:
+        original = getattr(Locator, name)
+
+        @wraps(original)
+        def guarded(self, *args, **kwargs):
+            __tracebackhide__ = True
+            value = args[0] if args else kwargs.get(keyword)
+            _remember_typed_secret(self, value)
+            try:
+                return original(self, *args, **kwargs)
+            except Exception as exc:
+                try:
+                    _hide_typed_secret(exc, self, value)
+                except Exception:  # pragma: no cover - never replace the real failure
+                    pass
+                raise
+
+        setattr(Locator, name, guarded)
+
+    def _send_real_secrets(name: str) -> None:
+        original = getattr(APIRequestContext, name)
+
+        @wraps(original)
+        def guarded(self, *args, **kwargs):
+            __tracebackhide__ = True
+            for part in ("form", "params"):  # Playwright sends str(value), **** for a Secret
+                if isinstance(kwargs.get(part), dict):
+                    kwargs[part] = {
+                        k: "".join(v) if isinstance(v, Secret) else v
+                        for k, v in kwargs[part].items()
+                    }
+            return original(self, *args, **kwargs)
+
+        setattr(APIRequestContext, name, guarded)
+
+    for name, keyword in (("fill", "value"), ("type", "text"), ("press_sequentially", "text")):
+        _guard(name, keyword)
+    for name in ("fetch", "get", "post", "put", "patch", "delete", "head"):
+        _send_real_secrets(name)
+    _hide_in_the_log()
+    plugin_manager.register(_AllureGate())
+    _HIDING_SECRETS = True
+
+
 #: Every wrapper here logs ON BEHALF OF its caller, so each log call passes
 #: ``stacklevel=_CALLER_STACKLEVEL``: the record's ``module`` / ``funcName`` /
 #: ``lineno`` then point at the page-object / workflow / test method that ran the
@@ -299,8 +528,20 @@ def _mask_loc(loc: "Locator", value: str) -> str:
 #: (``%(module)s.%(funcName)s:%(lineno)d`` — pytest.ini ``log_format`` +
 #: ``tests/conftest.py``'s file handler), which is what puts the call site in the
 #: line. Always exactly 2: the wrappers call ``logger.*`` directly in their own
-#: body, so frame 1 is the wrapper and frame 2 is its caller.
+#: body, so frame 1 is the wrapper and frame 2 is its caller.  The one exception
+#: is :func:`_action_stacklevel` below.
 _CALLER_STACKLEVEL = 2
+
+
+def _action_stacklevel() -> int:
+    """The stacklevel for an ACTION wrapper: 2, or 3 under ``_click_and_load``.
+
+    ``BasePage._click_and_load`` clicks on behalf of a page-object method, so its
+    own frame is skipped as well.  Otherwise every navigation in the trail would
+    read ``base_page._click_and_load`` instead of the method that ran the step.
+    """
+    caller = sys._getframe(2)  # 0 = here, 1 = the wrapper, 2 = whoever called it
+    return _CALLER_STACKLEVEL + (caller.f_code.co_name == "_click_and_load")
 
 #: Two-space indent on every trail message. Applied HERE (once per emission point)
 #: rather than in the ~20 renderer strings, so it cannot drift and the Allure step
@@ -586,7 +827,8 @@ def enable_action_logging() -> None:
                 description = f"{name} {_label(self)}"
                 allure_description = f"{name} {_allure_label(self)}"
 
-            logger.info("%s%s", _INDENT, description, stacklevel=_CALLER_STACKLEVEL)
+            stacklevel = _action_stacklevel()
+            logger.info("%s%s", _INDENT, description, stacklevel=stacklevel)
 
             started = time.monotonic()
             with allure.step(allure_description):
@@ -609,15 +851,15 @@ def enable_action_logging() -> None:
                     #
                     # The logging is itself guarded: an exception raised while
                     # REPORTING the failure must never replace the failure.
-                    # ``stacklevel`` stays 2 — this call sits directly in the
-                    # wrapper's body, which is the invariant the register pins.
+                    # Same ``stacklevel`` as the line above: this call sits
+                    # directly in the wrapper's body too.
                     try:
                         logger.log(
                             failure_level,
                             "%s%s FAILED after %.1fs: %s",
                             _INDENT, description, time.monotonic() - started,
                             (str(exc).splitlines() or [""])[0],
-                            stacklevel=_CALLER_STACKLEVEL,
+                            stacklevel=stacklevel,
                         )
                     except Exception:
                         pass
@@ -649,6 +891,10 @@ def enable_action_logging() -> None:
     _wrap("hover", lambda loc, a, k, label: f"Hover {label(loc)}")
     _wrap("fill", lambda loc, a, k, label: f"Fill {label(loc)} = {_payload(loc, _first_arg(a, k, 'value'))!r}")
     _wrap("type", lambda loc, a, k, label: f"Type into {label(loc)} = {_payload(loc, _first_arg(a, k, 'text'))!r}")
+    # ``press_sequentially`` is Playwright's current name for ``type``; ``clear``
+    # empties a field, which the next ``fill`` in the trail would not reveal.
+    _wrap("press_sequentially", lambda loc, a, k, label: f"Type into {label(loc)} = {_payload(loc, _first_arg(a, k, 'text'))!r}")
+    _wrap("clear", lambda loc, a, k, label: f"Clear {label(loc)}")
     _wrap("press", lambda loc, a, k, label: f"Press {_first_arg(a, k, 'key')!r} on {label(loc)}")
     _wrap("check", lambda loc, a, k, label: f"Check {label(loc)}")
     _wrap("uncheck", lambda loc, a, k, label: f"Uncheck {label(loc)}")
@@ -728,8 +974,8 @@ def enable_action_logging() -> None:
         _page_wait_for_url.__qualname__ = "Page.wait_for_url"
         Page.wait_for_url = _page_wait_for_url
 
-    # Page.reload: reached only via BasePage.refresh(), itself currently unexercised
-    # by any flow — patched alongside goto so the nav trail has no hole.
+    # Page.reload: reached only via BasePage.refresh(), patched alongside goto so the
+    # nav trail has no hole.
     _reload = getattr(Page, "reload", None)
 
     if _reload is not None:
@@ -790,8 +1036,6 @@ def enable_action_logging() -> None:
                 except Exception as exc:
                     # The read wrapper had the identical hole: it logs only AFTER
                     # ``original`` returns, so a failing read left no line at all.
-                    # That is where this repo's own v1 teaching canary lives —
-                    # ``get_total_value()`` dies inside ``Locator.inner_text``.
                     # DEBUG, not WARNING: this whole channel is DEBUG, opt-in and
                     # auto-suppressed under xdist, and a failure line that
                     # outlived its own trail would be the odd one out.

@@ -21,7 +21,7 @@ class TestV2UserBlock:
     @allure.severity(allure.severity_level.CRITICAL)
     @pytest.mark.smoke
     def test_admin_can_toggle_block_for_customer(self, request, v2_env, admin_at_dashboard):
-        """Toggle Jane block → assert blocked → restore baseline.
+        """Toggle Jane block → assert blocked → toggle back → assert active.
 
         The finalizer that *restores Jane to Active* is registered before the
         toggle — without it, a failing block-assertion would leave Jane
@@ -43,6 +43,7 @@ class TestV2UserBlock:
 
         def unblock_jane() -> None:
             with allure.step(f"Cleanup: unblock {CUSTOMER_JANE.email} to restore baseline"):
+                users.navigate_to_and_wait(v2_env.app_url)
                 if users.is_blocked(CUSTOMER_JANE.email):
                     users.toggle_block_for(CUSTOMER_JANE.email)
                 assert users.is_active(CUSTOMER_JANE.email)
@@ -52,6 +53,10 @@ class TestV2UserBlock:
             assert users.is_active(CUSTOMER_JANE.email), "Jane should start active"
             users.toggle_block_for(CUSTOMER_JANE.email)
             assert users.is_blocked(CUSTOMER_JANE.email)
+
+        with allure.step(f"Unblock {CUSTOMER_JANE.email}"):
+            users.toggle_block_for(CUSTOMER_JANE.email)
+            assert users.is_active(CUSTOMER_JANE.email)
 
     @allure.testcase("SM-TC-011")
     @allure.story("Blocked customer cannot log in")

@@ -24,9 +24,11 @@ Browser-free: pure AST, no collection, no browser.
 from __future__ import annotations
 
 import ast
+import functools
 import pathlib
 
-_E2E_DIR = pathlib.Path(__file__).resolve().parents[0] / "e2e"
+_REPO = pathlib.Path(__file__).resolve().parents[1]
+_E2E_DIR = _REPO / "tests" / "e2e"
 
 # ``file::test`` nodeids exempted from the ZERO-assertion rule.  A test may
 # legitimately assert nothing of its own when its whole job is to drive a
@@ -38,6 +40,8 @@ _ALLOWLIST: frozenset[str] = frozenset()
 # ``len(x) > 1`` / ``!= 1`` are NOT here: they state a real expectation (enough
 # rows to sort, not exactly one), and flagging them blocked honest tests.
 _PRESENCE_FORMS = {(ast.Gt, 0), (ast.GtE, 1), (ast.NotEq, 0)}
+# Calls that only say "it is there", by the names page objects give them.
+_PRESENCE_CALLS = {"is_visible", "is_page_loaded", "is_present", "has_any", "has_success", "has_danger"}
 # The same forms with the operands swapped: ``0 < x.count()``.
 _SWAPPED = {ast.Lt: ast.Gt, ast.LtE: ast.GtE, ast.NotEq: ast.NotEq}
 
@@ -66,32 +70,40 @@ def _own_nodes(fn: ast.AST):
 
 def _assertion_count(fn: ast.AST) -> int:
     """``assert`` statements plus ``pytest.raises`` blocks in this function."""
-    total = 0
-    for node in _own_nodes(fn):
-        if isinstance(node, ast.Assert):
-            total += 1
-        elif isinstance(node, ast.withitem):
-            call = node.context_expr
-            if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute):
-                if call.func.attr in ("raises", "warns"):
-                    total += 1
-    return total
+    return sum(isinstance(node, ast.Assert) or _expects_an_exception(node) for node in _own_nodes(fn))
+
+
+def _expects_an_exception(node: ast.AST) -> bool:
+    """``with pytest.raises(...)`` / ``warns(...)``, also imported by name."""
+    return (
+        isinstance(node, ast.withitem)
+        and isinstance(node.context_expr, ast.Call)
+        and _called_name(node.context_expr) in ("raises", "warns")
+    )
+
+
+def _called_name(call: ast.Call) -> str:
+    """``f`` of ``f()`` and of ``x.y.f()``."""
+    return getattr(call.func, "attr", None) or getattr(call.func, "id", "")
 
 
 def _is_count(node: ast.AST) -> bool:
-    """``x.count()`` / ``x.__len__()`` / ``len(x)``."""
-    if not isinstance(node, ast.Call):
-        return False
-    if isinstance(node.func, ast.Attribute):
-        return node.func.attr in ("count", "__len__")
-    return isinstance(node.func, ast.Name) and node.func.id == "len"
+    """``len(x)``, or a call named after a count: ``x.count()``, ``x.get_row_count()``.
+    Not ``x.has_row_count(3)``: that one answers yes or no."""
+    words = _called_name(node).split("_") if isinstance(node, ast.Call) else [""]
+    return bool({"count", "len"} & set(words)) and words[0] not in ("has", "is", "wait")
 
 
-def _is_presence_check(node: ast.Assert) -> bool:
-    """``assert <count> > 0`` / ``>= 1`` / ``!= 0``, either operand order, or a
-    bare ``assert <count>`` — all of them only say "there is at least one"."""
-    test = node.test
+def _is_presence_check(test: ast.expr) -> bool:
+    """``<count> > 0`` / ``>= 1`` / ``!= 0``, either operand order, a bare
+    ``<count>``, or several of them joined — they only say "there is at least one"."""
+    if isinstance(test, ast.BoolOp):
+        return all(_is_presence_check(value) for value in test.values)
+    if isinstance(test, ast.Compare) and ast.unparse(test).endswith((" is True", " == True")):
+        test = test.left
     if _is_count(test):
+        return True
+    if isinstance(test, ast.Call) and isinstance(test.func, ast.Attribute) and test.func.attr in _PRESENCE_CALLS:
         return True
     if not isinstance(test, ast.Compare) or len(test.ops) != 1:
         return False
@@ -114,14 +126,8 @@ def _presence_assertions(fn: ast.AST) -> list[int]:
     """
     own = list(_own_nodes(fn))
     asserts = [node for node in own if isinstance(node, ast.Assert)]
-    raises = any(
-        isinstance(node, ast.withitem)
-        and isinstance(node.context_expr, ast.Call)
-        and isinstance(node.context_expr.func, ast.Attribute)
-        and node.context_expr.func.attr in ("raises", "warns")
-        for node in own
-    )
-    if asserts and not raises and all(_is_presence_check(node) for node in asserts):
+    raises = any(_expects_an_exception(node) for node in own)
+    if asserts and not raises and all(_is_presence_check(node.test) for node in asserts):
         return sorted(node.lineno for node in asserts)
     return []
 
@@ -177,6 +183,93 @@ def _tautologies(fn: ast.AST) -> list[int]:
     return sorted(set(hits))
 
 
+def _catches_assertions(*types: ast.AST) -> bool:
+    names = {n.id for node in types for n in ast.walk(node) if isinstance(n, ast.Name)}
+    return bool(names & {"AssertionError", "Exception", "BaseException"})
+
+
+def _swallows_assertions(node: ast.AST) -> bool:
+    """A ``try`` or a ``with suppress(...)`` that a failed ``assert`` does not leave."""
+    if isinstance(node, ast.Try):
+        return any(
+            (handler.type is None or _catches_assertions(handler.type))
+            and not any(
+                isinstance(n, ast.Raise) or ast.unparse(n) in ("pytest.fail", "fail")
+                for stmt in handler.body for n in ast.walk(stmt)
+            )
+            for handler in node.handlers
+        )
+    return isinstance(node, ast.With) and any(
+        isinstance(item.context_expr, ast.Call)
+        and ast.unparse(item.context_expr.func).split(".")[-1] == "suppress"
+        and _catches_assertions(*item.context_expr.args)
+        for item in node.items
+    )
+
+
+def _always_true(test: ast.expr) -> bool:
+    """A constant, a tuple, ``<anything> or True``, a count compared ``>= 0``."""
+    if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.Or):
+        return any(isinstance(value, ast.Constant) and value.value for value in test.values)
+    if isinstance(test, ast.Compare) and len(test.ops) == 1:
+        sides = {ast.GtE: (test.left, test.comparators[0]), ast.LtE: (test.comparators[0], test.left)}
+        count, zero = sides.get(type(test.ops[0]), (None, None))
+        return _is_count(count) and ast.unparse(zero) == "0"
+    if isinstance(test, ast.Constant):
+        return bool(test.value)     # ``assert False, "why"`` fails, as it should
+    return isinstance(test, ast.JoinedStr) or (isinstance(test, ast.Tuple) and bool(test.elts))
+
+
+@functools.cache
+def _method_names() -> frozenset[str]:
+    """Names that are a method somewhere in the framework, and nowhere a property or a field."""
+    methods, values = set(_PRESENCE_CALLS), set()
+    for top in ("pages", "workflows", "core", "utils", "infrastructure", "config", "test_data", "tests/e2e"):
+        for path in (_REPO / top).rglob("*.py"):
+            try:
+                tree = ast.parse(path.read_text(encoding="utf-8"))
+            except SyntaxError:     # half edited, when the editor hook asks
+                continue
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store):
+                    values.add(node.attr)                       # self.navbar = ...
+                for item in node.body if isinstance(node, ast.ClassDef) else ():
+                    if isinstance(item, ast.FunctionDef):
+                        is_property = any("property" in ast.unparse(dec) for dec in item.decorator_list)
+                        (values if is_property else methods).add(item.name)
+                    elif isinstance(item, (ast.Assign, ast.AnnAssign)):
+                        targets = item.targets if isinstance(item, ast.Assign) else [item.target]
+                        values |= {ast.unparse(target) for target in targets}
+    return frozenset(methods - values)
+
+
+def _uncalled_method(test: ast.expr) -> bool:
+    """``cart.is_empty`` with its ``()`` forgotten: a method object, always true.
+
+    Alone, joined with ``and`` / ``or``, or compared with ``!=`` / ``is not``.
+    ``not cart.is_empty`` and ``cart.get_total == 5`` fail at once, so they need no guard.
+    """
+    if isinstance(test, ast.BoolOp):
+        return any(_uncalled_method(value) for value in test.values)
+    if isinstance(test, ast.Compare) and isinstance(test.ops[0], (ast.NotEq, ast.IsNot)):
+        return _uncalled_method(test.left) or _uncalled_method(test.comparators[0])
+    return isinstance(test, ast.Attribute) and test.attr in _method_names()
+
+
+def _ineffective(fn: ast.AST) -> list[int]:
+    """Lines where an assertion cannot fail, or its failure cannot get out:
+    ``assert True``, ``assert (value, "message")``, ``assert x.count() >= 0``,
+    ``assert x.is_visible`` without ``()``, and an ``assert`` whose
+    ``AssertionError`` is caught and dropped."""
+    hits: set[int] = set()
+    for node in _own_nodes(fn):
+        if isinstance(node, ast.Assert) and (_always_true(node.test) or _uncalled_method(node.test)):
+            hits.add(node.lineno)
+        if _swallows_assertions(node):
+            hits |= {n.lineno for stmt in node.body for n in ast.walk(stmt) if isinstance(n, ast.Assert)}
+    return sorted(hits)
+
+
 def _walk_e2e():
     # Anti-vacuity, matching ``tests/test_marker_taxonomy.py``: every assertion
     # below is "no offenders found", which an EMPTY walk satisfies.  If the e2e
@@ -207,7 +300,8 @@ def test_every_e2e_test_can_fail() -> None:
         + "\n  ".join(offenders)
         + "\n\nAssert the EFFECT the scenario produced — something created, changed, "
         "filtered or ordered, read back from a second surface. See CONTRIBUTING, "
-        "'Writing a New Test'."
+        "'Writing a New Test'. (If the assertions are in a shared helper, list the "
+        "test in _ALLOWLIST.)"
     )
 
 
@@ -239,6 +333,19 @@ def test_no_tautological_assertions() -> None:
         + "\n  ".join(offenders)
         + "\n\nCompare against something INDEPENDENT: a value you supplied, a count "
         "captured before the action, or the same record read from another surface."
+    )
+
+
+def test_no_assertion_is_ineffective() -> None:
+    offenders = [
+        f"{path.name}::{fn.name} (line {line})"
+        for path, fn in _walk_e2e()
+        for line in _ineffective(fn)
+    ]
+    assert not offenders, (
+        "These assertions can never turn the test red - always true (a constant, a "
+        "tuple, a count >= 0, a method without its ()), or their failure is swallowed by an except / "
+        "suppress:\n  " + "\n  ".join(offenders)
     )
 
 
@@ -274,10 +381,19 @@ _PRESENCE_ONLY = {
     "0 < count": "def test_t(x):\n    assert 0 < x.count()\n",
     "len >= 1": "def test_t(x):\n    assert len(x) >= 1\n",
     "bare count": "def test_t(x):\n    assert x.count()\n",
+    "is_visible()": "def test_t(x):\n    assert x.is_visible()\n",
+    "is_visible() is True": "def test_t(x):\n    assert x.is_visible() is True\n",
+    "a named count": "def test_t(x):\n    assert x.get_row_count() > 0\n",
+    "two at once": "def test_t(x):\n    assert x.is_visible() and x.count() > 0\n",
+    "a page and any flash": "def test_t(x):\n    assert x.is_page_loaded()\n    assert x.flash.has_any()\n",
 }
 _NOT_PRESENCE_ONLY = {
     "enough rows to sort": "def test_t(x):\n    assert len(x) > 1\n",
     "not exactly one": "def test_t(x):\n    assert len(x) != 1\n",
+    "a visible page and a value": "def test_t(x):\n    assert x.is_visible() and x.total() == 2\n",
+    "a discount": "def test_t(x):\n    assert x.get_discount() > 0\n",
+    "an exception, by name": "def test_t(x):\n    assert x.count()\n    with raises(ValueError):\n        x.go()\n",
+    "an exact count, asked": "def test_t(x):\n    assert x.has_row_count(3)\n",
     "precondition plus a real check": (
         "def test_t(grid):\n    assert grid.count() > 0\n    assert grid.sorted() == sorted(grid.values())\n"
     ),
@@ -286,6 +402,77 @@ _NOT_PRESENCE_ONLY = {
         "        x.submit('')\n"
     ),
 }
+
+
+def test_ineffective_detector() -> None:
+    source = (
+        "def test_t(x):\n"
+        "    assert True\n"
+        "    assert (x == 1, 'msg')\n"
+        "    try:\n        assert x\n    except AssertionError:\n        pass\n"
+        "    with contextlib.suppress(Exception):\n        assert x\n"
+        "    try:\n        assert x == 2\n    finally:\n        x.close()\n"
+        "    with pytest.raises(ValueError):\n        x.submit()\n"
+        "    with contextlib.suppress(Exception):\n        x.tidy_up()\n"
+        "    assert x.get_item_count() >= 0\n"
+        "    assert x == 1 or True\n"
+        "    assert len(x) >= 0\n"
+        "    assert 0 <= x.count()\n"
+        "    if x.is_gone():\n        assert False, 'must not get here'\n"
+    )
+    assert _ineffective(_fn(source)) == [2, 3, 5, 9, 18, 19, 20, 21]
+
+
+def test_a_method_without_its_parentheses_is_ineffective() -> None:
+    # Real names: a method and a property of BasePage; ``is_visible`` is Playwright's.
+    source = (
+        "def test_t(x):\n"
+        "    assert x.is_page_loaded\n"
+        "    assert x.is_page_loaded, 'not loaded'\n"
+        "    assert x == 1 and x.is_page_loaded\n"
+        "    assert x.is_page_loaded is not None\n"
+        "    assert x.is_page_loaded()\n"
+        "    assert not x.is_page_loaded\n"
+        "    assert x.current_url\n"
+        "    assert x.current_url != ''\n"
+        "    assert all(map(x.is_page_loaded, rows))\n"
+        "    assert row.sku and response.ok\n"
+        "    assert x.is_visible\n"
+        "    assert x.is_page_loaded != 1\n"
+    )
+    assert _ineffective(_fn(source)) == [2, 3, 4, 5, 12, 13]
+
+
+def test_a_name_that_is_also_a_field_is_not_a_method(monkeypatch, tmp_path) -> None:
+    (tmp_path / "pages").mkdir()
+    (tmp_path / "pages" / "a.py").write_text(
+        "class Page:\n    def is_active(self): ...\n    def is_open(self): ...\n", encoding="utf-8",
+    )
+    (tmp_path / "tests" / "e2e").mkdir(parents=True)
+    (tmp_path / "tests" / "e2e" / "api.py").write_text("class User:\n    is_active: bool\n", encoding="utf-8")
+    (tmp_path / "pages" / "b.py").write_text("def half edited", encoding="utf-8")
+    monkeypatch.setattr("tests.test_assertion_strength._REPO", tmp_path)
+    names = _method_names.__wrapped__()
+    assert "is_open" in names and "is_active" not in names
+
+
+def test_an_exception_expected_by_an_imported_name_is_an_assertion() -> None:
+    assert _assertion_count(_fn("def test_t(x):\n    with raises(ValueError):\n        x.go()\n")) == 1
+
+
+def test_ineffective_detector_spares_assertions_that_can_fail() -> None:
+    source = (
+        "def test_t(x):\n"
+        "    assert x.balance() >= 0\n    assert x.count() >= 2\n    assert x or y\n"
+        "    assert cart.get_discount() >= 0\n    assert account.get_balance() >= 0\n"
+        "    with allure.step('Warning is suppressed'):\n        assert x\n"
+        "    with suppress(TimeoutError):\n        assert x\n"
+        "    try:\n        assert x\n    except ValueError as exc:\n        log(exc)\n"
+        "    try:\n        assert x\n    except Exception:\n        x.dump()\n        raise\n"
+        "    try:\n        assert x\n    except Exception:\n        pytest.fail('no x')\n"
+        "    try:\n        assert x\n    except Exception:\n        fail('no x')\n"
+    )
+    assert _ineffective(_fn(source)) == []
 
 
 def test_tautology_detector_sees_both_shapes() -> None:

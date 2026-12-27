@@ -172,13 +172,18 @@ class TestStorageState:
     @pytest.mark.regression
     def test_gate_on_injects(self):
         args = build_context_args(Settings(use_storage_state=True))
-        assert args["storage_state"] == "auth.json"
+        assert args["storage_state"] == str(_REPO / "auth.json")
 
-    @allure.story("A custom path is honoured")
+    @allure.story("A custom path is honoured, wherever pytest was started")
     @pytest.mark.regression
-    def test_custom_path(self):
-        cfg = Settings(use_storage_state=True, storage_state=" sessions/admin.json ")
-        assert build_context_args(cfg)["storage_state"] == "sessions/admin.json"
+    @pytest.mark.parametrize(("given", "used"), [
+        (" sessions/admin.json ", _REPO / "sessions" / "admin.json"),
+        (str(_REPO.parent / "auth.json"), _REPO.parent / "auth.json"),
+    ], ids=["relative", "absolute"])
+    def test_custom_path(self, monkeypatch, tmp_path, given, used):
+        monkeypatch.chdir(tmp_path)
+        cfg = Settings(use_storage_state=True, storage_state=given)
+        assert build_context_args(cfg)["storage_state"] == str(used)
 
     @allure.story("Gate on without a path fails fast")
     @pytest.mark.regression

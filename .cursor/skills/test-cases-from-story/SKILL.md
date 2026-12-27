@@ -17,7 +17,7 @@ them.
 
 Every rule below is calibrated on the corpus in `test-cases/`: six user stories
 (`test-cases/stories/SM-US-01` to `SM-US-06`) and fifteen cases
-(`test-cases/SM-TC-001.md` to `SM-TC-015.md`), thirteen of them paired with the
+(`test-cases/SM-TC-001.md` to `SM-TC-015.md`), fourteen of them paired with the
 e2e test that automates them. Where a rule cites `SM-TC-NNN`, that file is the
 evidence:
 
@@ -120,8 +120,8 @@ suite built on it, before reasoning about the product from the story alone.
   only duplicate is named in the gaps as automated by that test, instead of
   being re-issued (`test-cases/README.md`, "Coverage notes"). A rule a corpus
   case already owns is extended there, not re-issued as a sibling.
-- **Preconditions somebody already arranged.** The composite fixtures at the
-  end of `tests/conftest.py` — `logged_in_catalog`, `customer_with_empty_cart`,
+- **Preconditions somebody already arranged.** The fixtures in
+  `tests/e2e/conftest.py` — `logged_in_catalog`, `customer_with_empty_cart`,
   `customer_with_one_item_in_cart`, `customer_with_empty_wishlist`,
   `admin_at_dashboard` — and their docstrings say which starting state a test
   needs. Translate the state, never the fixture: "John's cart holds 1×
@@ -138,10 +138,10 @@ suite built on it, before reasoning about the product from the story alone.
   **Filter by status:** select, which is one reason SM-TC-014 is not
   automated. Say so once in the gaps as an automation-readiness note; never
   drop the case for it.
-- **The planted defects.** The root `README.md`, "Seeded defects (teaching
-  canaries)", describes two defects planted on purpose in page objects — not
-  in the app. They make automated tests fail; a manual case is unaffected.
-  Never shape a case around them.
+- **The planted defects.** `tests/demo_seeded_defects.py` breaks two page
+  objects on purpose while it runs (root `README.md`, "Seeded defects
+  (teaching canaries)"). The app is not affected. Never shape a case around
+  them.
 - **Who else writes the same records.** Before a Mutates reason claims "no
   other test reads it", grep `tests/e2e/` and `mock_app/smoke_*.py` for the
   record: `test_customer_can_submit_review` reviews **Mechanical Keyboard** on
@@ -191,8 +191,8 @@ What the corpus trimmed from its twins, and what replaced it:
   with no delete), there is no restore step and no warning in the
   preconditions: the Mutates reason says the record stays, and when the
   records pile up on shared data, a precondition states the naming
-  constraint that lets them be found (in Model Edge: "the clone's name starts
-  with **AutoModelClone_**").
+  constraint that lets them be found (for example: "the review's title
+  starts with **Auto review**").
 - **Unique-entity factories.** `unique_email`, `unique_sku` and `unique_slug`
   exist because the database persists between runs and parallel workers
   collide. A person needs one clause instead: an order "placed for this
@@ -433,8 +433,8 @@ it:
 - **Every step that reads application data names what it is compared
   against.** "The total is correct" gives the executor nothing to check;
   "**$54.88**: S minus $5.00, plus $9.90 for Express delivery" is
-  self-verifying. "Shows F's classification" (in Model Edge) needs a step that
-  noted F's classification first; without it the executor has nothing to
+  self-verifying. "Shows the product's category" needs a step that
+  noted the category first; without it the executor has nothing to
   compare.
 - **Pin a count, do not just move it.** Fix the start in a precondition the
   executor can check and expect an absolute result — shape-library, "A
@@ -579,15 +579,16 @@ satisfy them still disagree on everything the rules do not pin down.
 
 A story written in the same breath as its cases is not an independent oracle:
 every ambiguity in it becomes an expected result nobody decided. Write it in
-the story-file shape of `test-cases/README.md` ("Story file"), and before
+the story-file shape of `test-cases/README.md` ("Story file"; the empty form is
+`test-cases/stories/TEMPLATE.md`), and before
 deriving cases, hold it to four checks:
 
 - **Every criterion is testable on the screen.** "Rating, Title and Review are
   all required" cannot be tested for a rating the form pre-selects; say what
   the form does ("Rating from 1 to 5, **5** selected") and make only the
   fields that can be left empty required.
-- **A universal statement names its exceptions.** "Every value of the source
-  except **Model Name**" (a Model Edge clone) also copies every field the
+- **A universal statement names its exceptions.** "The copy has every value of
+  the source except **Name**" also copies every field the
   application keeps unique. Find the form's uniqueness rules and generated
   values (ids, numbers, dates) and list each exception, or the story
   contradicts the application's own rule and the cases inherit the
@@ -599,7 +600,8 @@ deriving cases, hold it to four checks:
   written against it.
 
 Anything the story deliberately leaves open goes to **Out of scope** or to an
-open question in the reply, never into a case.
+open question, in the reply and on the story's **Open questions:** line, never
+into a case.
 
 ## Output
 
@@ -629,9 +631,9 @@ the facts come from and a few header values.
   unconfirmed (see "Unverified facts" above). Opening a form and reading its
   labels mutates nothing: check them on screen even where saving is off
   limits.
-- **IDs.** The project's own prefix (`ME-US-NN`, `ME-TC-NNN`) or the
-  tracker's; the **Story:** line links the tracker item when there is no
-  story file.
+- **IDs.** The project's own prefix (`XX-US-NN`, `XX-TC-NNN`), set as `_PREFIX`
+  in `tests/test_test_case_corpus.py`, or the tracker's; the **Story:** line
+  links the tracker item when there is no story file.
 - **Version** — see tc-format.md; **records that cannot be deleted** — see
   "Cleanup in a finalizer" above.
 

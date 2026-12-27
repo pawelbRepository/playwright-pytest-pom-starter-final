@@ -1,13 +1,11 @@
 """Customer account — profile edit, orders history, cross-customer ACL."""
 from __future__ import annotations
 
-from decimal import Decimal
-
 import allure
 import pytest
 
-from test_data.products import SKU_NOTEBOOK_A5
-from test_data.users import CUSTOMER_JANE, CUSTOMER_JOHN
+from test_data.products import SKU_NOTEBOOK_A5, SKU_WIRELESS_MOUSE
+from test_data.users import CUSTOMER_JANE, CUSTOMER_JOHN, unique_email
 from tests.constants.messages import (
     AuthorizationMessages,
     CheckoutMessages,
@@ -18,6 +16,10 @@ from utils.text_match import is_token_in_text
 from workflows.auth_workflow import AuthWorkflow
 from workflows.catalog_workflow import CatalogWorkflow
 from workflows.checkout_workflow import CheckoutWorkflow
+
+# Both seeds create exactly one order, John's.
+SEEDED_ORDER_CONFIRMATION = "/order/1/confirmation"
+SEEDED_ORDER_NUMBER = f"{CheckoutMessages.ORDER_NUMBER_PREFIX}00001"
 
 
 @allure.epic("ShopMock")
@@ -51,6 +53,7 @@ class TestCustomerAccount:
 
         def restore_johns_name() -> None:
             with allure.step("Cleanup: restore canonical first/last to avoid cross-test pollution"):
+                profile.navigate_to_and_wait(env.app_url)
                 # Restore to the CONSTANT, not to values read back after the
                 # pre-test reset above.  That read was a round-trip, not a capture:
                 # on the happy path it only echoed what the reset had just written,
@@ -77,7 +80,7 @@ class TestCustomerAccount:
             assert profile.get_first_name_value() == "EditedFirst"
             assert profile.get_last_name_value() == "EditedLast"
 
-    @allure.story("Customer's order history lists at least the seeded order, and is scoped to that customer")
+    @allure.story("Customer's order history lists at least the seeded order")
     @allure.severity(allure.severity_level.CRITICAL)
     @pytest.mark.regression
     def test_orders_list_shows_seeded_order(self, page, env):
@@ -99,23 +102,29 @@ class TestCustomerAccount:
             assert all(
                 n.startswith(CheckoutMessages.ORDER_NUMBER_PREFIX) for n in numbers
             )
+            assert SEEDED_ORDER_NUMBER in numbers
 
-        with allure.step("Scoping: opened order belongs to John, not another customer"):
-            # Regression hedge: an ``account.orders`` query that accidentally
-            # drops the ``filter_by(user_id=current_user.id)`` clause (and
-            # returns Order.query.all()) would still pass the prefix check
-            # above.  The seeded order + DEFAULT_SHIPPING used by every
-            # checkout test both encode John's full name in shipping —
-            # whoever's order surfaces first MUST belong to John when we
-            # are logged in as John.
-            detail = orders.click_view_first()
-            assert detail.is_page_loaded()
-            assert CUSTOMER_JOHN.full_name in detail.get_shipping_text(), (
-                f"Expected the first order to belong to John "
-                f"({CUSTOMER_JOHN.full_name!r}) — shipping text was "
-                f"{detail.get_shipping_text()!r}.  This signals a broken "
-                f"per-user scoping query in account.orders."
-            )
+    @allure.story("A customer who ordered nothing sees an empty order history")
+    @allure.severity(allure.severity_level.CRITICAL)
+    @pytest.mark.regression
+    @pytest.mark.parallel_safe
+    def test_new_customer_sees_no_orders_of_others(self, page, env):
+        """Per-customer scoping of /account/orders, on an account that has no orders.
+
+        John cannot prove it: every order in the seed is his.  A fresh account
+        has none by construction, so any row it sees belongs to somebody else.
+        """
+        catalog = AuthWorkflow(page).register_new_customer(
+            env,
+            email=unique_email("no-orders"),
+            first_name="New",
+            last_name="Customer",
+            password="NoOrders1!",
+        )
+        orders = catalog.navbar.open_orders()
+
+        numbers = orders.get_visible_order_numbers()
+        assert numbers == [], f"a new customer sees somebody else's orders: {numbers}"
 
     @allure.story("The orders CSV export lists exactly the orders the history table shows")
     @allure.severity(allure.severity_level.NORMAL)
@@ -126,19 +135,21 @@ class TestCustomerAccount:
         The CSV is read over the session from the download's URL — the browser
         itself never writes it (``FW_ACCEPT_DOWNLOADS`` is off) — and compared
         with the table on the page: two independent renderings of the same
-        orders, so a dropped row, a reordering or a wrong total on either side
-        is caught.
+        orders, so a dropped row, a reordering or a wrong value in any column on
+        either side is caught.
         """
         catalog = AuthWorkflow(page).login_as_customer(env)
         orders = catalog.navbar.open_orders()
-        table = orders.get_order_totals()
+        table = orders.get_rows()
         assert table, "the seeded order should give John at least one row to export"
 
         with allure.step("Export CSV and compare it with the table"):
             export = orders.export_csv()
             assert export.header == ["Order #", "Date", "Items", "Total", "Status"]
-            assert [row["Order #"] for row in export.rows] == list(table)
-            assert {row["Order #"]: Decimal(row["Total"]) for row in export.rows} == table
+            assert [list(row.values()) for row in export.rows] == [
+                [number, date, items, total.removeprefix("$"), status]
+                for number, date, items, total, status in table
+            ]
 
     @allure.story("Customer can open detail of one of their own orders")
     @allure.severity(allure.severity_level.NORMAL)
@@ -216,7 +227,7 @@ class TestCustomerAccount:
             # instead of one per seeded user.  There is no per-user password
             # field: ``Environment`` has one ``user_password``, fed from the
             # TEST_PASSWORD env var (``environments.json`` holds a placeholder,
-            # and keys it does not know are dropped).  An adopter whose second
+            # and keys it does not know are an error).  An adopter whose second
             # account has its own password adds a field to the ``Environment``
             # dataclass, reads it in ``from_dict``, and feeds it from a new env
             # var — NOT a ``Settings`` field: ``Settings`` is the ``FW_*``
@@ -225,14 +236,6 @@ class TestCustomerAccount:
             # an infrastructure credential, not a login.)
             jane_catalog = AuthWorkflow(page).login_with_credentials(
                 env, CUSTOMER_JANE.email, env.user_password,
-            )
-            assert jane_catalog.is_page_loaded(), (
-                f"Jane login didn't land on /catalog (URL: {page.url!r}). "
-                "On --env=shopmock_v2 the most likely cause is that Jane is "
-                "still BLOCKED from a crashed run of test_v2_user_block.py "
-                "(blocking is a v2-only feature) — unblock her in the admin "
-                "user list, or re-run that module, which resets her "
-                "defensively before it starts."
             )
             assert jane_catalog.navbar.is_signed_in(), (
                 f"Jane is not signed in after login (URL: {page.url!r})"
@@ -250,3 +253,28 @@ class TestCustomerAccount:
                 f"Expected 403 Forbidden page, got URL {page.url!r}\n"
                 f"Page source preview: {content[:500]!r}"
             )
+
+    @allure.story("Customer cannot change another customer's cart or open their order confirmation")
+    @allure.severity(allure.severity_level.CRITICAL)
+    @pytest.mark.regression
+    @pytest.mark.destructive
+    def test_customer_cannot_reach_another_customers_cart_or_confirmation(
+        self, page, env, customer_with_one_item_in_cart,
+    ):
+        base = env.app_url.rstrip("/")
+        with allure.step("John's cart line and his seeded order"):
+            update, remove = customer_with_one_item_in_cart.get_row_form_paths(SKU_WIRELESS_MOUSE)
+
+        with allure.step("Sign in as Jane"):
+            AuthWorkflow(page).logout(customer_with_one_item_in_cart)
+            jane = AuthWorkflow(page).login_with_credentials(
+                env, CUSTOMER_JANE.email, env.user_password,
+            ).navbar
+            assert jane.get_signed_in_username() == CUSTOMER_JANE.full_name
+
+        with allure.step("Every address of John's answers 403"):
+            assert {
+                "order confirmation": jane.request_status("GET", f"{base}{SEEDED_ORDER_CONFIRMATION}"),
+                "cart update": jane.request_status("POST", f"{base}{update}", {"quantity": "7"}),
+                "cart remove": jane.request_status("POST", f"{base}{remove}"),
+            } == {"order confirmation": 403, "cart update": 403, "cart remove": 403}

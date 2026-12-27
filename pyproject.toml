@@ -10,15 +10,16 @@ name = "framework-ui-pom-pw"
 version = "1.0.0"
 description = "Playwright UI POM framework template with version-aware page resolution."
 readme = "README.md"
-requires-python = ">=3.13"
+requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Paweł Baran" }]
 
 dependencies = [
-    "playwright>=1.62,<2.0",
+    # These two are held to the tested minor version, see requirements.txt.
+    "playwright>=1.62,<1.63",
     "pytest>=9.0,<10.0",
-    "pytest-playwright>=0.6,<1.0",
+    "pytest-playwright>=0.9,<0.10",
     "pydantic>=2.12,<3.0",
     "pydantic-settings>=2.13,<3.0",
     # Direct dependency: conftest loads the repo-root ``.env`` into os.environ

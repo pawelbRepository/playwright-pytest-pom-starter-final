@@ -1,4 +1,5 @@
-"""pytest configuration for ShopMock e2e tests (Playwright).
+"""pytest configuration of the framework (Playwright).  The sign-in fixtures of the
+application under test are in ``tests/e2e/conftest.py``.
 
 Provides:
 * eager import of ``pages.versions`` so @version_page decorators register
@@ -8,13 +9,12 @@ Provides:
 * Allure + HTML + log wiring — grouped under ``reports/run_<timestamp>_<env>/`` by
   default, or flat ``reports/<artefact>_<timestamp>`` with
   ``FW_REPORT_PER_RUN_DIR=false``
-* ``page`` (from pytest-playwright) + our own ``logged_in_catalog`` /
-  ``customer_with_empty_cart`` / ``admin_at_dashboard`` fixtures
+* ``page`` (from pytest-playwright), ``env`` and ``settings``
 * override of ``browser_type_launch_args`` / ``browser_context_args``
   so the Settings-driven launch + context configuration kicks in
 * injection of ``TEST_PASSWORD`` and (when env declares admin)
   ``TEST_ADMIN_PASSWORD`` from environment variables
-* failure hook attaching screenshot + page HTML + console log to Allure
+* failure hook attaching screenshot + page HTML + console and failed requests
 
 Run with::
 
@@ -34,6 +34,7 @@ import urllib.error
 import urllib.request
 import warnings
 from collections.abc import Generator
+from dataclasses import fields
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -55,7 +56,8 @@ from config.settings import (
     override_settings,
     reset_settings,
 )
-from core.types import AppVersion, Browser
+from core.types import VERSION_MARKERS, AppVersion, Browser
+from infrastructure.action_logging import enable_secret_hiding, hide_in_exception, hide_in_report
 from infrastructure.browser_manager import (
     build_context_args,
     build_launch_args,
@@ -69,6 +71,7 @@ from utils.screenshot import (
     collect_artifact_pages,
     setup_console_logging,
 )
+from utils.secret import hide_secrets
 
 # ── .env → os.environ ────────────────────────────────────────────────────
 # Load the repo-root ``.env`` into the PROCESS environment, before anything
@@ -92,7 +95,15 @@ from utils.screenshot import (
 # winning over the file, so CI secrets are never shadowed by a stray local copy.
 # Path(__file__) = <repo>/tests/conftest.py  →  parents[1] = <repo>
 _REPO_ROOT = Path(__file__).resolve().parents[1]
-load_dotenv(_REPO_ROOT / ".env")
+
+
+def _load_env_file(path: Path) -> None:
+    # ``-sig``: Windows PowerShell and Notepad may start the file with a BOM, and in
+    # plain UTF-8 it becomes part of the FIRST variable's name, which is then lost.
+    load_dotenv(path, encoding="utf-8-sig")
+
+
+_load_env_file(_REPO_ROOT / ".env")
 
 # ── pytest temp root — repo-local, never %TEMP% ──────────────────────────
 # Same failure shape as the UTF-8 report write further down: every test passes
@@ -226,6 +237,10 @@ _quarantine_unreadable_temp_root(_PYTEST_EFFECTIVE_TEMP_ROOT)
 # Runs AFTER load_dotenv, so it now covers typos made in ``.env`` too.
 assert_known_env_vars()
 
+# ── Secrets and tokens out of logs and reports ───────────────────────────
+# Unconditional.  The report of pytest has its gate in ``_ReportGate``.
+enable_secret_hiding()
+
 # ── Assertion logging (expect proxy) ─────────────────────────────────────
 # Wrap ``expect`` so an ``expect(locator)…`` assertion logs the located element
 # into the action trail (Selenium-grade "what did the test check") and, under
@@ -257,11 +272,9 @@ if get_settings().log_actions:
         never what was expected of it, never whether it held, and it filed a line
         even when no matcher was called at all.  See that class.
 
-        Only for a ``Locator``.  ``expect(page)`` / ``expect(api_response)`` pass
-        through untouched — the label comes from ``_label``, which reads a
-        Locator's private selector, and on anything else it would trip the
-        "Playwright internals moved" fallback warning and cry wolf about a
-        supported call.  Nothing in this suite asserts on a Page today.
+        A ``Page`` is labelled ``page``.  ``expect(api_response)`` passes through
+        untouched: ``_label`` reads a Locator's private selector, and on anything
+        else it would warn that Playwright's internals moved.
 
         ``allure_assert_steps`` is read per call rather than captured once: the
         CLI-aware ``settings`` fixture may rebuild the singleton after this
@@ -281,6 +294,10 @@ if get_settings().log_actions:
                     _fw_allure_label(actual),
                     get_settings().allure_assert_steps,
                 )
+            if isinstance(actual, _pw.Page):
+                return _FwAssertionsProxy(
+                    assertions, "page", "page", get_settings().allure_assert_steps
+                )
             return assertions
 
         def __getattr__(self, name):
@@ -296,12 +313,9 @@ import pages.versions  # imported for the side effect: registers the v2 override
 if TYPE_CHECKING:
     from playwright.sync_api import BrowserContext
 
-    from pages.admin_dashboard_page import AdminDashboardPage
-    from pages.cart_page import CartPage
-    from pages.catalog_page import CatalogPage
-
 _allure_dir_key = pytest.StashKey[str]()
 _env_config_key = pytest.StashKey[dict]()
+_exit_reason_key = pytest.StashKey[str]()
 # Where @allure.testcase("SM-TC-NNN") links to.  Points at main: a case added on
 # a branch links once the branch is merged.
 _TEST_CASE_LINK_PATTERN = (
@@ -526,6 +540,28 @@ def load_environment(env: str, config_name: str = "environments.json") -> dict[s
     return all_envs[env]
 
 
+def _given_base_url(config) -> str | None:
+    """The address given with ``--base-url`` or with an exported ``PYTEST_BASE_URL``.
+
+    Not the ``base_url`` line of pytest.ini, which pytest-base-url puts into the same
+    option: a default for every run must not win over the ``--env`` somebody chose.
+    An xdist worker takes the controller's answer (``pytest_configure_node``): its own
+    can differ, because ``.env`` is in its environment from the start.
+    """
+    worker_input = getattr(config, "workerinput", None)
+    if worker_input is not None:
+        return worker_input.get("base_url")
+    given = getattr(getattr(config, "option", None), "base_url", None)
+    return given if given and given != config.getini("base_url") else None
+
+
+def _selected_environment(config) -> dict[str, str]:
+    """The ``--env`` entry, at the address of ``--base-url`` when one was given."""
+    entry = load_environment(config.getoption("--env"))
+    base_url = _given_base_url(config)
+    return {**entry, "APP_URL": base_url} if base_url else entry
+
+
 def _find_page_in_funcargs(funcargs: dict) -> _PlaywrightPage | None:
     """Locate a Playwright Page in pytest funcargs.
 
@@ -543,6 +579,13 @@ def _find_page_in_funcargs(funcargs: dict) -> _PlaywrightPage | None:
         if isinstance(page_attr, _PlaywrightPage):
             return page_attr
     return None
+
+
+# The page a test got from the ``page`` fixture, and the folder of its trace.  When a
+# sign-in fixture fails, the hook does not find them in ``funcargs``, and the report would
+# have no screenshot.
+_page_key = pytest.StashKey[_PlaywrightPage]()
+_output_path_key = pytest.StashKey[str]()
 
 
 # ── CLI options ──────────────────────────────────────────────
@@ -577,6 +620,7 @@ _DESTRUCTIVE_VERBS = (
     "register", "toggle", "block", "unblock", "transition",
     "cancel", "apply", "remove", "submit", "change", "complete",
     "place", "survive", "add", "checkout",
+    "clear", "buy", "save", "upload", "enable", "disable",
 )
 
 
@@ -618,7 +662,7 @@ _DESTRUCTIVE_EXCLUSIONS = ("expecting_failure",)
 # REFUSAL exclusions: "…_cannot_…" / "…_blocked_from_…" say that what FOLLOWS
 # them never happens, so only the verbs BEFORE the first one still count —
 # ``test_admin_blocks_user_then_user_cannot_log_in`` blocks a shared seeded
-# user for real, while ``test_customer_blocked_from_admin_products`` names no
+# user for real, while ``test_customer_blocked_from_every_admin_route`` names no
 # action of its own.
 _DESTRUCTIVE_REFUSAL_EXCLUSIONS = ("cannot", "blocked_from")
 # OUTCOME exclusions: "…_rejects_…" / "…_is_rejected" describes the fate of the
@@ -670,6 +714,8 @@ def _needs_destructive_marker(item) -> bool:
     if item.get_closest_marker("destructive"):
         return False
     if item.get_closest_marker("parallel_safe"):
+        return False
+    if item.get_closest_marker("read_only"):
         return False
     # ``originalname``, not ``name``: pytest-playwright parametrizes every e2e
     # test by browser, so ``name`` is ``test_order_is_cancelled[chromium]`` and
@@ -833,18 +879,18 @@ def pytest_collection_modifyitems(config, items) -> None:
         app_version = str(load_environment(env_name).get("APP_VERSION", ""))
     except Exception:
         app_version = ""
-    # Compare against the enum, not bare literals: AppVersion is a StrEnum so the
-    # comparison is identical, but a changed member VALUE now moves both sides
-    # together instead of silently disabling version deselection.
-    if app_version == AppVersion.V1:
-        unwanted_marker = "v2"
-    elif app_version == AppVersion.V2:
-        unwanted_marker = "v1_only"
+    unwanted_markers: set[str] = set()
+    if app_version in list(AppVersion):
+        # A marker named in ``-m`` was asked for, whatever the version.  Whole
+        # names: ``-m "not destructive"`` does not name a marker called ``de``.
+        named = set(re.findall(r"\w+", config.getoption("-m") or ""))
+        unwanted_markers = {
+            marker for marker, versions in VERSION_MARKERS.items()
+            if app_version not in versions and marker not in named
+        }
     else:
-        unwanted_marker = None
         # A value was PRESENT but matches no enum member — a typo in
-        # environments.json (``"2"`` / ``"v2"`` / a stray space), or a version
-        # added to AppVersion without extending this branch.
+        # environments.json (``"2"`` / ``"v2"`` / a stray space).
         # ``Environment.app_version`` is a bare ``str``, so ``from_dict`` accepts
         # any non-empty value and deselection fails OPEN — the v2 tests stay
         # selected.  They do NOT then skip quietly: the ``settings`` fixture
@@ -891,15 +937,12 @@ def pytest_collection_modifyitems(config, items) -> None:
                 stacklevel=1,
             )
 
-    cli_marker_expr = config.getoption("-m") or ""
-    if unwanted_marker and unwanted_marker in cli_marker_expr:
-        unwanted_marker = None
-
     want_framework = framework_tests_explicitly_requested(config)
 
     deselected = []
     kept = []
     framework_skipped = 0
+    misplaced = []
     missing_destructive = []
     for item in items:
         # Auto-apply markers by location so ``-m e2e`` / ``-m framework`` select
@@ -916,15 +959,21 @@ def pytest_collection_modifyitems(config, items) -> None:
         # complete while silently skipping every architectural invariant.
         if item.nodeid.startswith("tests/unit/") or _GUARD_NODEID_RE.match(item.nodeid):
             item.add_marker(pytest.mark.framework)
+        if "require_admin_credentials" in getattr(item, "fixturenames", ()):
+            item.add_marker(pytest.mark.admin)
         # Opt-in: a plain ``pytest`` (or any e2e-shaped selection) is about the
         # SUT, so the framework's own tests stay out of it unless asked for.
         # They are DESELECTED rather than skipped, so they never show up as
         # green in a report that did not actually exercise them.
-        if not want_framework and item.get_closest_marker("framework"):
+        is_framework = item.get_closest_marker("framework")
+        # Every browser fixture, and ``env``, leads to ``env_config``.
+        if is_framework and "env_config" in getattr(item, "fixturenames", ()):
+            misplaced.append(item.nodeid)
+        if not want_framework and is_framework:
             deselected.append(item)
             framework_skipped += 1
             continue
-        if unwanted_marker and item.get_closest_marker(unwanted_marker):
+        if any(item.get_closest_marker(marker) for marker in unwanted_markers):
             deselected.append(item)
             continue
         kept.append(item)
@@ -973,6 +1022,16 @@ def pytest_collection_modifyitems(config, items) -> None:
             framework_skipped, hint,
         )
 
+    if misplaced and getattr(config, "workerinput", {}).get("workerid") in (None, "gw0"):
+        warnings.warn(
+            "These tests use the application, but a file directly in tests/ or in "
+            "tests/unit/ counts as a framework test: a plain pytest does NOT run it, and "
+            "started by name it ignores FW_* and the version of --env.  Move them to "
+            "tests/e2e/.\n  " + "\n  ".join(misplaced),
+            UserWarning,
+            stacklevel=1,  # a collection hook: no user frame above us
+        )
+
     # Controller-or-gw0, matching the two sibling emissions in this same hook —
     # the APP_VERSION warning and the framework-opt-in log, both ABOVE this one.
     # This hook runs in the WORKERS under xdist, so every worker emits.
@@ -988,8 +1047,8 @@ def pytest_collection_modifyitems(config, items) -> None:
         warnings.warn(
             "These tests have names suggesting destructive intent but lack "
             "@pytest.mark.destructive — under `pytest -n auto` they would "
-            "race on shared seeded state.  Add the marker or rename if "
-            "actually read-only.  See INTENTIONAL_DECISIONS.shared.md "
+            "race on shared seeded state.  Add the marker, or "
+            "@pytest.mark.read_only if the test changes nothing.  See INTENTIONAL_DECISIONS.shared.md "
             "(Destructive-marker name heuristic).\n  "
             + "\n  ".join(missing_destructive),
             UserWarning,
@@ -1083,8 +1142,15 @@ def pytest_collection_finish(session) -> None:
         )
 
 
+# pytest.ini's own ``--output``: the one value that means "nobody chose a folder".
+_DEFAULT_OUTPUT = "reports/playwright"
+_output_ready_key = pytest.StashKey[bool]()
+
+
 @pytest.hookimpl(tryfirst=True)
 def pytest_configure(config) -> None:
+    config.pluginmanager.register(_ReportGate())
+
     # Seed pytest-playwright's ``--browser`` from Settings when the CLI is silent,
     # so FW_BROWSER actually decides the engine (otherwise pytest-playwright keeps
     # its own chromium default while Settings.browser says firefox — a dead
@@ -1215,13 +1281,12 @@ def pytest_configure(config) -> None:
     # Trace / video (pytest-playwright ``--output``).  Redirect into the run
     # folder only when grouping; otherwise leave the pytest.ini default
     # (``reports/playwright``) untouched so flat-mode behaviour is unchanged.
-    if per_run:
-        try:
-            config.getoption("--output")
-        except ValueError:
-            pass
-        else:
-            config.option.output = str(reports_dir / "playwright")
+    # Any other value was asked for on the command line and is kept.  (An xdist worker
+    # gets the controller's.)
+    run_output = str(reports_dir / "playwright")
+    if per_run and getattr(config.option, "output", None) in (_DEFAULT_OUTPUT, run_output):
+        config.option.output = run_output
+        config.stash[_output_ready_key] = True      # new with this run: nothing to delete
 
 
 @pytest.hookimpl(optionalhook=True)
@@ -1234,6 +1299,7 @@ def pytest_configure_node(node) -> None:
     ts = getattr(node.config, "_fw_report_run_ts", None)
     if ts:
         node.workerinput["report_run_ts"] = ts
+    node.workerinput["base_url"] = _given_base_url(node.config)
 
 
 # ── Verbose status words, coloured only when pytest itself would ─────────
@@ -1267,7 +1333,9 @@ def _markup_enabled(config) -> bool:
 
 def pytest_report_teststatus(report, config) -> tuple[str, str, str] | None:
     """Spell the outcome out (``PASSED``) instead of pytest's terse ``.``."""
-    if report.when != "call":
+    # An xfail / xpass is pytest's to name: as SKIPPED it would look like a test
+    # that did not run.
+    if report.when != "call" or hasattr(report, "wasxfail"):
         return None
     entry = _STATUS.get(
         "passed" if report.passed else "failed" if report.failed
@@ -1373,7 +1441,7 @@ def _framework_tests_ignore_ambient_env(request, monkeypatch):
 # ── Session fixtures ─────────────────────────────────────────
 
 
-def assert_sut_is_up(app_url: str, timeout: float = 3.0) -> None:
+def assert_sut_is_up(app_url: str, timeout: float | None = None) -> None:
     """Fail the session with one readable line when the SUT is not answering.
 
     Without this, a run against a stopped app dies one test at a time on
@@ -1394,19 +1462,47 @@ def assert_sut_is_up(app_url: str, timeout: float = 3.0) -> None:
     probe with ``SSLCertVerificationError``, which lands in the transport branch
     below and kills the whole session with "SUT is not answering" — while the
     server is up.  Flipping ``FW_IGNORE_HTTPS_ERRORS=false`` tightens BOTH.
+
+    **Patience mirrors the browser too**: the limit is the page-load tier, so an
+    app that needs 5 s for its first answer is up.  A refused connection fails at
+    once whatever the limit.
+
+    **A server that ends the TLS handshake is up.**  One that wants a client
+    certificate does exactly that to this probe, which has none, while the
+    browser presents the certificate and gets in.  A tunnel whose application is
+    down looks the same from here, so the warning names both.
     """
+    if timeout is None:
+        timeout = get_settings().page_load_timeout
     context: ssl.SSLContext | None = None
-    if app_url.lower().startswith("https://") and get_settings().ignore_https_errors:
+    if get_settings().ignore_https_errors:      # for http:// too: it may redirect to https://
         context = ssl.create_default_context()
         context.check_hostname = False
         context.verify_mode = ssl.CERT_NONE
     try:
-        urllib.request.urlopen(app_url, timeout=timeout, context=context).close()
+        # urllib would take the login of https://user:password@host for a part of the host.
+        address = re.sub(r"//[^/]*@", "//", app_url)
+        urllib.request.urlopen(address, timeout=timeout, context=context).close()
     except urllib.error.HTTPError:
         return  # the server answered; the status code is not our business
     except Exception as exc:  # URLError, timeout, malformed URL…
+        cause = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+        # Windows reports the same refusal as a reset connection.  Not covered: a
+        # server certificate we reject, and plain HTTP behind an https:// URL.
+        if (
+            app_url.lower().startswith("https://")
+            and isinstance(cause, (ssl.SSLError, ConnectionResetError, ConnectionAbortedError))
+            and not isinstance(cause, ssl.SSLCertVerificationError)
+            and getattr(cause, "reason", None) != "WRONG_VERSION_NUMBER"
+        ):
+            logger.warning(
+                "SUT %s accepted the connection but ended the TLS handshake (%s) — it "
+                "wants a client certificate, or it is a tunnel whose application is "
+                "down. Continuing.", app_url, cause,
+            )
+            return
         pytest.exit(
-            f"SUT is not answering on {app_url} ({type(exc).__name__}: {exc}).\n"
+            f"SUT is not answering on {hide_secrets(app_url)} ({type(exc).__name__}: {exc}).\n"
             "  Start your SUT first, then re-run.\n"
             "  (Using the bundled demo app?  python mock_app/run_all.py — an\n"
             "   adopter who removed mock_app/ starts their own service instead.)\n"
@@ -1448,8 +1544,8 @@ def preflight_runs_on_controller(config) -> bool:
 def produces_no_report(option) -> bool:
     """Will this invocation finish without writing a single artefact?
 
-    ``--collect-only``, ``--setup-plan``, ``--fixtures`` and
-    ``--fixtures-per-test`` all print and return: no test body runs, so no HTML
+    ``--collect-only``, ``--setup-plan``, ``--fixtures``, ``--fixtures-per-test``,
+    ``--markers`` and ``--help`` all print and return: no test body runs, so no HTML
     report, no Allure result and no screenshot is ever produced.  Creating
     ``reports/run_<ts>_<env>/`` for them left an empty directory behind on every
     invocation.
@@ -1474,6 +1570,8 @@ def produces_no_report(option) -> bool:
         or getattr(option, "setupplan", False)
         or getattr(option, "showfixtures", False)
         or getattr(option, "show_fixtures_per_test", False)
+        or getattr(option, "markers", False)
+        or getattr(option, "help", False)
     )
 
 
@@ -1656,7 +1754,7 @@ def pytest_sessionstart(session) -> None:
         return
 
     try:
-        env = load_environment(config.getoption("--env"))
+        env = _selected_environment(config)
     except Exception as exc:
         # Say it ONCE.  Every browser test requests ``env_config``, which
         # re-raises this same error at fixture setup — once per test, doubled by
@@ -1677,7 +1775,7 @@ def pytest_sessionstart(session) -> None:
     # EXISTS and that the file parses; it says nothing about the entry's SHAPE.
     # ``Environment.from_dict`` — which requires APP_URL / APP_VERSION /
     # USER_EMAIL / USER_NAME / USER_PASSWORD, non-empty, with an http(s) URL and
-    # an email-shaped address — used to run first in the session-scoped ``env``
+    # a well-formed login — used to run first in the session-scoped ``env``
     # fixture, i.e. AFTER this gate, after the SUT probe and after the browser
     # launched.  pytest caches a session fixture's exception and re-raises it
     # once per test, doubled by ``--reruns=1``: measured, one missing USER_NAME
@@ -1700,7 +1798,8 @@ def pytest_sessionstart(session) -> None:
             f"  Every browser test builds this Environment and would fail with "
             f"the same error at fixture setup.\n"
             f"  Fix the entry in config/environments.json (compare against "
-            f"config/environments.example.json), or run the browser-free "
+            f"config/environments.example.json) or the --base-url that replaces "
+            f"its APP_URL, or run the browser-free "
             f"suite:  pytest -m framework"
         ) from exc
 
@@ -1716,8 +1815,7 @@ def env_config(request) -> dict[str, str]:
     the SUT reachability check below runs for exactly the tests that need a SUT
     and never for ``-m framework``.
     """
-    env = request.config.getoption("--env")
-    config = load_environment(env)
+    config = _selected_environment(request.config)
     # NEVER probe from inside an xdist worker.  ``assert_sut_is_up`` ends the
     # session with ``pytest.exit``, which is only safe where pytest owns the
     # process: in a worker it kills that process mid-item and the controller dies
@@ -1737,6 +1835,12 @@ def env_config(request) -> dict[str, str]:
     config["USER_PASSWORD"] = os.environ.get("TEST_PASSWORD", "")
     if config.get("ADMIN_EMAIL"):
         config["ADMIN_PASSWORD"] = os.environ.get("TEST_ADMIN_PASSWORD", "")
+    # A role you added: TEST_MANAGER_PASSWORD fills manager_password.  Without it a
+    # password kept in environments.json stays, a sentinel does not.
+    for key in (field.name.upper() for field in fields(Environment)):
+        if key.endswith("_PASSWORD") and key not in ("USER_PASSWORD", "ADMIN_PASSWORD"):
+            kept = config.get(key) or ""
+            config[key] = os.environ.get(f"TEST_{key}", "" if kept.startswith("__SET_VIA_") else kept)
 
     # FW_REQUIRE_AUTHENTICATION_DATA=false → SUT needs no login (SSO / anonymous);
     # skip the credential gate entirely.  Default True keeps the ShopMock contract:
@@ -1756,6 +1860,12 @@ def env_config(request) -> dict[str, str]:
     return config
 
 
+# How every skip for a missing password starts, also in a fixture for a role a
+# project adds (TEST_MANAGER_PASSWORD).  ``pytest_sessionfinish`` looks for it: a
+# run that lost tests this way must not exit 0.
+_MISSING_PASSWORD = re.compile(r"(TEST_(?:\w+_)?PASSWORD) environment variable is not set")
+
+
 @pytest.fixture(scope="function")
 def require_admin_credentials(env_config) -> None:
     """Skip lazily when admin creds are missing — only for tests that need them.
@@ -1764,6 +1874,10 @@ def require_admin_credentials(env_config) -> None:
     should not be blanket-skipped on a missing TEST_ADMIN_PASSWORD.  The
     admin-entry fixtures depend on this, so ONLY admin tests skip when the admin
     password is absent (F8 — the requirement is per-test-need, not per-session).
+
+    Every test that reaches this fixture is marked ``admin`` at collection, so
+    ``-m "not admin"`` is the customer-only run.  Without it the skipped tests
+    end the session with exit code 4 (``_missing_passwords``).
     """
     # Gate the MISSING-ADMIN_EMAIL case here too, not just the missing password.
     # Without it an environment that declares no admin role falls through to
@@ -1783,8 +1897,8 @@ def require_admin_credentials(env_config) -> None:
         and not env_config.get("ADMIN_PASSWORD")
     ):
         pytest.skip(
-            "TEST_ADMIN_PASSWORD environment variable is not set — required for "
-            "admin tests. Export it, or select only customer tests:\n"
+            "TEST_ADMIN_PASSWORD environment variable is not set — required for admin tests. "
+            "Export it, or select only customer tests with -m \"not admin\":\n"
             "  PowerShell:  $env:TEST_ADMIN_PASSWORD = '<admin_password>'\n"
             "  bash:        export TEST_ADMIN_PASSWORD=<admin_password>"
         )
@@ -1794,20 +1908,6 @@ def require_admin_credentials(env_config) -> None:
 def env(env_config) -> Environment:
     """Typed environment config with IDE autocomplete."""
     return Environment.from_dict(env_config)
-
-
-@pytest.fixture(scope="function")
-def v2_env(env) -> Environment:
-    """Gate v2-only tests: return Environment on v2, skip on v1.
-
-    Normally redundant — ``pytest_collection_modifyitems`` already
-    deselects ``@pytest.mark.v2`` items on the v1 env.  Defensive net
-    for callers that force a v2 test through (e.g. ``pytest -m v2
-    --env=shopmock_v1``).
-    """
-    if env.app_version != AppVersion.V2:
-        pytest.skip(f"v2-only test; current env app_version={env.app_version!r}")
-    return env
 
 
 @pytest.fixture(scope="session")
@@ -1902,13 +2002,12 @@ def browser_type_launch_args(settings: Settings) -> dict:
 @pytest.fixture(scope="function")
 def browser_context_args(browser_context_args: dict, settings: Settings, request) -> dict:
     """Layer Settings-driven context args on top of pytest-playwright defaults."""
-    args = dict(browser_context_args)
-    args.update(build_context_args(settings))
-    # Headed mode uses no_viewport (page fills the maximised window).
-    # Playwright forbids passing both viewport and no_viewport, so drop any
-    # viewport inherited from pytest-playwright's defaults / a --device.
-    if args.get("no_viewport"):
-        args.pop("viewport", None)
+    args = {**browser_context_args, **build_context_args(settings)}
+    # Only ``--device`` puts a viewport into the plugin's dict: the page then gets
+    # the phone's screen, headless and headed, instead of our window.
+    if "viewport" in browser_context_args:
+        args["viewport"] = browser_context_args["viewport"]
+        args.pop("no_viewport", None)
     # ``@pytest.mark.no_video``: record nothing for this test, whatever
     # ``--video`` says.  pytest-playwright turns recording on by putting
     # ``record_video_dir`` into THIS dict, and both context paths read it (the
@@ -1920,6 +2019,37 @@ def browser_context_args(browser_context_args: dict, settings: Settings, request
         args.pop("record_video_dir", None)
         args.pop("record_video_size", None)
     return args
+
+
+@pytest.fixture(scope="session", autouse=True)
+def delete_output_dir(request) -> None:
+    """Empty the folder of traces at the start, not in the middle of a run.
+
+    The retry of a last test that failed in its teardown finds the session fixtures gone.
+    They are set up anew, and pytest-playwright's version deleted the traces of the whole
+    run, with ``-n`` also those of the other workers.
+    """
+    stash = request.config.stash
+    if not stash.get(_output_ready_key, False):
+        stash[_output_ready_key] = True
+        request.getfixturevalue("delete_output_dir")
+
+
+@pytest.fixture
+def output_path(output_path: str, request) -> str:
+    """Give each retry its own trace / video folder.
+
+    pytest-playwright 0.9 names the folder after the test alone, so the retry
+    (``--reruns=1``) overwrote the recording of the first attempt, the one that
+    shows what went wrong.  From 0.10 the plugin adds this very suffix itself;
+    delete the override after that upgrade.  ``execution_count`` comes from
+    pytest-rerunfailures.
+    """
+    suffix = f"-retry{getattr(request.node, 'execution_count', 1) - 1}"
+    if suffix != "-retry0" and not output_path.endswith(suffix):
+        output_path += suffix
+    request.node.stash[_output_path_key] = output_path
+    return output_path
 
 
 def _reset_chromium_session_files(profile: Path) -> None:
@@ -2174,6 +2304,11 @@ def context(
     # launch_persistent_context takes LAUNCH and CONTEXT options in one call,
     # unlike launch() + new_context().
     args = {**browser_type_launch_args, **browser_context_args}
+    # pytest-playwright's ``new_context``, which this path does not use, is what
+    # applies the ``browser_context_args`` marker.
+    if marker := request.node.get_closest_marker("browser_context_args"):
+        args.update(marker.kwargs)
+    args.pop("default_browser_type", None)  # from --device; not accepted here
     if args.pop("storage_state", None) is not None:
         logger.warning(
             "FW_USE_STORAGE_STATE is ignored while FW_USE_BROWSER_PROFILE is on — "
@@ -2290,7 +2425,7 @@ def context(
 
 
 @pytest.fixture(scope="function")
-def page(context, settings: Settings) -> _PlaywrightPage:
+def page(context, settings: Settings, request) -> _PlaywrightPage:
     """The test's page, with our console-log buffer attached.
 
     Sourced from the ``context`` fixture above rather than pytest-playwright's
@@ -2304,11 +2439,12 @@ def page(context, settings: Settings) -> _PlaywrightPage:
     taking pytest-playwright's own ``page`` would add a second tab and drive one
     you are not watching.
 
-    Console messages are not retained by Playwright after-the-fact, so the
-    listener is registered once per test here; the failure hook later drains the
-    buffered messages into the Allure attachment.
+    Playwright keeps only a page's last 200 console messages, so the listener is
+    registered once per test here; the failure hook later writes the buffered
+    messages into the Allure attachment.
     """
     pg = context.pages[0] if context.pages else context.new_page()
+    request.node.stash[_page_key] = pg
     setup_console_logging(pg)
     # pytest-playwright defaults the action timeout to 30 s; align it
     # with ``settings.default_timeout`` so every page-object call gets
@@ -2320,76 +2456,6 @@ def page(context, settings: Settings) -> _PlaywrightPage:
     pg.set_default_timeout(settings.default_timeout * 1000)
     pg.set_default_navigation_timeout(settings.page_load_timeout * 1000)
     return pg
-
-
-# ── Composite fixtures ───────────────────────────────────────
-
-
-@pytest.fixture(scope="function")
-def logged_in_catalog(page, env) -> "CatalogPage":
-    """Sign in as customer and return the landing CatalogPage."""
-    from workflows.auth_workflow import AuthWorkflow
-
-    auth = AuthWorkflow(page)
-    catalog = auth.login_as_customer(env)
-    assert catalog.is_page_loaded(), "Customer login did not land on /catalog"
-    assert catalog.navbar.is_signed_in(), "Navbar still shows anonymous state after login"
-    return catalog
-
-
-@pytest.fixture(scope="function")
-def customer_with_empty_cart(logged_in_catalog) -> "CatalogPage":
-    """Sign in as customer + ensure cart is empty (incl. coupon) + return CatalogPage.
-
-    The mock app DB persists between tests, so any leftover cart items
-    OR applied coupons would skew the next test.  This fixture guarantees
-    a deterministic starting point on both v1 and v2.
-    """
-    catalog = logged_in_catalog
-    cart = catalog.navbar.click_cart()
-    # v2-only: remove any leftover coupon BEFORE clearing items.
-    #
-    # KNOWN HOLE (harmless today, deliberate): the v2 template renders the whole
-    # coupon block inside ``{% if cart.items %}``, so on an ALREADY-EMPTY cart
-    # the marker does not exist, this predicate is False, and a coupon stored on
-    # ``Cart.coupon_code`` survives the "clean start".  No test currently empties
-    # a cart while a coupon is applied, so the state is unreachable.  Close it
-    # (clear the coupon server-side, or re-check after adding an item) the day a
-    # test can produce that combination.
-    if hasattr(cart, "has_coupon_applied") and cart.has_coupon_applied():
-        cart.remove_coupon()
-    cart.clear_all_items()
-    return cart.navbar.click_catalog()
-
-
-@pytest.fixture(scope="function")
-def customer_with_empty_wishlist(v2_env, logged_in_catalog) -> "CatalogPage":
-    """v2-only: login as customer + clear wishlist + return CatalogPage."""
-    catalog = logged_in_catalog
-    wishlist = catalog.navbar.click_wishlist()
-    wishlist.clear_all_items()
-    return wishlist.navbar.click_catalog()
-
-
-@pytest.fixture(scope="function")
-def admin_at_dashboard(require_admin_credentials, page, env) -> "AdminDashboardPage":
-    """Sign in as admin and return the landing AdminDashboardPage."""
-    from workflows.auth_workflow import AuthWorkflow
-
-    dashboard = AuthWorkflow(page).login_as_admin(env)
-    assert dashboard.is_page_loaded(), "Admin login did not land on the dashboard"
-    return dashboard
-
-
-@pytest.fixture(scope="function")
-def customer_with_one_item_in_cart(customer_with_empty_cart) -> "CartPage":
-    """Customer signed in with exactly 1× SKU_WIRELESS_MOUSE on /cart."""
-    from test_data.products import SKU_WIRELESS_MOUSE
-    from workflows.catalog_workflow import CatalogWorkflow
-
-    return CatalogWorkflow(customer_with_empty_cart.page).add_to_cart_and_view_cart(
-        customer_with_empty_cart, SKU_WIRELESS_MOUSE, quantity=1,
-    )
 
 
 # ── Hooks ────────────────────────────────────────────────────
@@ -2421,6 +2487,12 @@ def pytest_assertion_pass(item: Item, lineno: int, orig: str, expl: str) -> None
     """
     if item.get_closest_marker("framework"):
         return
+    cfg = get_settings()
+    if cfg.mask_personal_data or not cfg.log_locate_values:
+        # The compared values were read from the page, and an assert does not say
+        # which of them is a name or an address: withhold them all.
+        logger.info("ASSERT OK %s (line %d): %s  =>  <values withheld>", item.nodeid, lineno, orig)
+        return
     lines = expl.splitlines()
     # ``+  where …`` / ``+  and …`` only: a "Full diff" (-vv) marks its lines
     # with ``+`` too, and ``+     40.0,`` would read as an explanation.
@@ -2431,6 +2503,23 @@ def pytest_assertion_pass(item: Item, lineno: int, orig: str, expl: str) -> None
     if len(detail) > _ASSERT_LOG_LIMIT:
         detail = detail[:_ASSERT_LOG_LIMIT] + " …"
     logger.info("ASSERT OK %s (line %d): %s  =>  %s", item.nodeid, lineno, orig, detail)
+
+
+class _ReportGate:
+    """Takes secrets out of every report of pytest before anybody reads it."""
+
+    # The innermost wrapper, so Allure copies clean text.  Not a part of the hook below:
+    # that one has to come after pytest's own, which turns a failure into an xfail.
+    @pytest.hookimpl(hookwrapper=True, trylast=True)
+    def pytest_runtest_makereport(self, call: CallInfo) -> Generator[None, None, None]:
+        hide_in_exception(call.excinfo and call.excinfo.value)
+        outcome = yield
+        hide_in_report(outcome.get_result())
+
+    # The report of a subtest is made later.  First, because xdist sends it from here.
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_runtest_logreport(self, report) -> None:
+        hide_in_report(report)
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -2466,7 +2555,10 @@ def pytest_runtest_makereport(item: Item, call: CallInfo) -> Generator[None, Non
 
     pw_page = _find_page_in_funcargs(item.funcargs)
     if pw_page is None:
-        return
+        pw_page = item.stash.get(_page_key, None)
+        # A retry reuses the item: a closed page here is the FIRST attempt's.
+        if pw_page is None or pw_page.is_closed():
+            return
 
     test_name = item.nodeid.replace("::", "_").replace("/", "_")
     attempt = getattr(item, "execution_count", 1)
@@ -2476,9 +2568,16 @@ def pytest_runtest_makereport(item: Item, call: CallInfo) -> Generator[None, Non
     # degrades to the single page we were given, never breaks the failure hook.
     for i, pg in enumerate(collect_artifact_pages(pw_page)):
         tag = f"{suffix}_ctx{i}" if i else suffix
-        attach_screenshot(pg, name=f"FAIL_{tag}")
-        attach_page_source(pg, name=f"SOURCE_{tag}")
+        if pg.is_closed():  # a failed cleanup is reported when its page is gone
+            logger.info("No screenshot or page source for %s: the page is closed", tag)
+        else:
+            attach_screenshot(pg, name=f"FAIL_{tag}")
+            attach_page_source(pg, name=f"SOURCE_{tag}")
         attach_browser_logs(pg, name=f"CONSOLE_{tag}")
+    folder = item.stash.get(_output_path_key, None)
+    # pytest-playwright keeps no trace of a test that failed only in its teardown.
+    if folder and report.when != "teardown" and item.config.getoption("--tracing") != "off":
+        logger.info("The trace will be in %s", folder)  # written when the test ends
     logger.info(
         "Failure artifacts attached for %s (%s, attempt %d)",
         item.nodeid, report.when, attempt,
@@ -2609,6 +2708,26 @@ def _is_vacuous_run(session, exitstatus) -> bool:
     )
 
 
+def _missing_passwords(session, exitstatus) -> list[str]:
+    """The password variables whose absence cost this green run some tests.
+
+    Exit 0 would call it complete: one renamed CI secret, and every test of that
+    account is gone while an API or framework test keeps the run green.  Leaving
+    tests out on purpose is a matter of selection (``-m "not admin"``), not of a
+    missing variable.
+    """
+    if (
+        exitstatus != pytest.ExitCode.OK
+        # Only the controller decides the session's exit code.
+        or hasattr(session.config, "workerinput")
+        # --setup-only lists fixtures; it was never going to run the tests.
+        or getattr(session.config.option, "setuponly", False)
+    ):
+        return []
+    found = (_MISSING_PASSWORD.search(reason) for reason in _skip_reasons)
+    return sorted({match[1] for match in found if match})
+
+
 def pytest_sessionfinish(session, exitstatus) -> None:
     """Write Allure environment + reset Settings singleton.
 
@@ -2664,11 +2783,12 @@ def pytest_sessionfinish(session, exitstatus) -> None:
     finally:
         reset_settings()
 
+    # USAGE_ERROR, not TESTS_FAILED: nothing failed — the run was misconfigured
+    # (missing secret, incoherent selection).  Same code the SUT pre-flight
+    # uses, so CI reads 4 as "you started this wrong" and 1 as "the SUT broke".
+    code = pytest.ExitCode.USAGE_ERROR
+    reason = ""
     if _is_vacuous_run(session, exitstatus):
-        # USAGE_ERROR, not TESTS_FAILED: nothing failed — the run was misconfigured
-        # (missing secret, incoherent selection).  Same code the SUT pre-flight
-        # uses, so CI reads 4 as "you started this wrong" and 1 as "the SUT broke".
-        session.exitstatus = pytest.ExitCode.USAGE_ERROR
         # ``_skip_reasons`` names the ACTUAL gate(s) that fired this run —
         # every distinct ``pytest.skip("...")`` message seen, not a guess.
         # Falls back to the historical "usual cause" line only when nothing
@@ -2685,14 +2805,31 @@ def pytest_sessionfinish(session, exitstatus) -> None:
                 "Usual cause: TEST_PASSWORD is not set (or was renamed / scoped "
                 "away from a fork on CI); see RUNNING.md section 1.4."
             )
-        logger.error(
-            "%d test(s) were collected but NONE executed — every one was skipped. "
-            "Exiting %d (USAGE_ERROR) instead of 0, so this cannot pass for a green "
-            "build. %s",
-            session.testscollected,
-            int(pytest.ExitCode.USAGE_ERROR),
-            cause_line,
+        reason = (
+            f"{session.testscollected} test(s) were collected but NONE executed — every one was "
+            f"skipped. Exiting {code:d} (USAGE_ERROR) instead of 0, so this cannot pass for a green "
+            f"build. {cause_line}"
         )
+    elif missing := _missing_passwords(session, exitstatus):
+        reason = (
+            f"Selected tests were SKIPPED because {' and '.join(missing)} is not set. The rest "
+            f"passed, but exiting {code:d} (USAGE_ERROR) instead of 0, so this cannot pass for a "
+            "complete green run. Export the password, or leave those tests out on "
+            'purpose: -m "not admin", or -m "not e2e" for a run without a browser. '
+            "If they need no password: FW_REQUIRE_AUTHENTICATION_DATA=false."
+        )
+    if reason:
+        session.exitstatus = code
+        session.config.stash[_exit_reason_key] = reason
+        logger.error(reason)
+
+
+def pytest_terminal_summary(terminalreporter, config) -> None:
+    """Say why a green run ended with exit code 4 when no live log shows it."""
+    reason = config.stash.get(_exit_reason_key, None)
+    live_log = config.pluginmanager.has_plugin("logging-plugin") and config.getini("log_cli")
+    if reason and not live_log:
+        terminalreporter.write_line(reason, red=True)
 
 
 def pytest_unconfigure(config) -> None:

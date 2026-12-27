@@ -29,6 +29,8 @@ from config.settings import (
 )
 from core.types import AppVersion, Browser
 
+_FIRST, _LAST = (list(AppVersion)[i] for i in (0, -1))   # the default, and another if there is one
+
 
 @allure.epic("Framework")
 @allure.feature("Settings singleton")
@@ -37,7 +39,7 @@ class TestCurrentSettingsAccessor:
     @pytest.mark.regression
     def test_returns_installed_instance(self):
         try:
-            installed = Settings(app_version=AppVersion.V2)
+            installed = Settings(app_version=_LAST)
             override_settings(installed)
             assert current_settings() is installed
         finally:
@@ -75,7 +77,7 @@ class TestIsolationFixtureRestoresOverride:
     def test_session_override_survives(self):
         try:
             session_override = Settings(
-                app_version=AppVersion.V2, browser=Browser.FIREFOX, slow_mo_ms=400,
+                app_version=_LAST, browser=Browser.FIREFOX, slow_mo_ms=400,
             )
             override_settings(session_override)
 
@@ -87,7 +89,7 @@ class TestIsolationFixtureRestoresOverride:
 
             self._isolate_and_restore(_framework_test_body)
 
-            assert seen["inside"].app_version is AppVersion.V1, (
+            assert seen["inside"].app_version is _FIRST, (
                 "a framework test must see defaults, not the session override"
             )
             assert current_settings() is session_override, (
@@ -95,7 +97,7 @@ class TestIsolationFixtureRestoresOverride:
                 "session-scoped and will not rebuild it"
             )
             restored = get_settings()
-            assert restored.app_version is AppVersion.V2
+            assert restored.app_version is _LAST
             assert restored.browser is Browser.FIREFOX
             assert restored.slow_mo_ms == 400
         finally:

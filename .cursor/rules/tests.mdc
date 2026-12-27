@@ -38,6 +38,10 @@ def test_open_orders(catalog):
     catalog.navbar.open_orders()
 ```
 
+The guard also refuses `assert True`, `assert (x, "message")`, a method without
+its `()` (`assert cart.is_empty`), and an `assert` inside a `try` / `except` or
+`suppress`: its failure never gets out.
+
 What to write instead — one scenario, several `allure.step` blocks:
 
 ```python
@@ -56,7 +60,7 @@ Before writing an assertion:
   second reading of the same object.
 - **Absolute over relative.** `count == 2` catches an off-by-one reader;
   `count == before + 1` reads the same wrong number twice and stays green —
-  that is the v2 review canary.
+  the v2 half of `tests/demo_seeded_defects.py` shows it.
 - **Did you use the control, or only look at it?** Clicking Export and reading
   the file is a test; asserting the button exists is not.
 - A weak inequality, an action + reset that lands back on the baseline, a count
@@ -90,6 +94,7 @@ INTENTIONAL_DECISIONS.shared.md §14 holds the reasoning and the measurement.
 
 **Axis 1 — run marker (guard).** At least one of `smoke` / `regression` on every
 `tests/e2e` test, or no `-m` selection runs it (`tests/test_marker_taxonomy.py`).
+The file is `test_*.py` and the class `Test*`, or pytest never runs it.
 
 **Axis 2 — parallelism.** Optional, and it states a fact:
 
@@ -100,9 +105,12 @@ INTENTIONAL_DECISIONS.shared.md §14 holds the reasoning and the measurement.
 - `@pytest.mark.parallel_safe` — mutates only entities it created
   (`unique_sku`, `unique_email`, `unique_slug`).
 - **No axis-2 marker** — read-only. `parallel_safe` is not a synonym for "safe".
+- `@pytest.mark.read_only` — changes nothing although its name has a mutation verb
+  (`test_edit_form_shows_current_values`).
 
-A collection hook warns when a test name has a mutation verb and neither
-`destructive` nor `parallel_safe`. Version filters: `v2` (deselected on v1), `v1_only`. `no_video`
+A collection hook warns when a test name has a mutation verb and none of
+the three. Version filters: `v2` (deselected on v1), `v1_only`. `admin` is
+added automatically to a test that uses `require_admin_credentials`. `no_video`
 skips the recording for a test whose page shows nothing for a long time.
 
 ## Allure
@@ -121,7 +129,8 @@ the markers.
 
 ## Gating and fixtures
 
-- Reuse the fixtures: `env`, `v2_env` (skips off v2), `require_admin_credentials`,
+- Reuse the fixtures: `env` and `require_admin_credentials` (`tests/conftest.py`);
+  the shop's own, in `tests/e2e/conftest.py`: `v2_env` (skips off v2),
   `logged_in_catalog`, `customer_with_empty_cart`, `customer_with_one_item_in_cart`,
   `customer_with_empty_wishlist`, `admin_at_dashboard`. Do not re-implement
   sign-in plumbing.

@@ -102,28 +102,21 @@ class RegisterPage(BasePage):
         """
         from pages.catalog_page import CatalogPage
 
-        self._submit_button.click()
+        self._click_and_load(self._submit_button)
         catalog = PageFactory.create(CatalogPage, self.page)
         try:
+            # ``domcontentloaded``: a slow image must not look like a refusal.
             self.page.wait_for_url(
-                f"**{catalog.PATH}", timeout=self._ms(self._probe_timeout)
+                f"**{catalog.PATH}", wait_until="domcontentloaded",
+                timeout=self._ms(self._probe_timeout),
             )
         except PlaywrightTimeoutError:
-            # Rejection path — but not ONLY that: a redirect slower than the
-            # probe budget ends up here too.  The bare ``pass`` that used to sit
-            # here recorded neither, so a slow 302 resurfaced much later as
-            # "registration did not land on /catalog" — an assertion that sends
-            # the reader after the submitted form data when the real story is an
-            # expired probe.  Say which budget expired, in the log.
+            # The new document is already here, so this is a refusal: the server
+            # rendered the form again, with a flash.  Hand the page back anyway;
+            # ``AuthWorkflow`` turns it into an error that quotes the flash.
             logger.debug(
-                "Registration did not land on %s within the %.3gs probe "
-                "timeout. Covers BOTH a rejected registration (server "
-                "re-rendered %s with a flash) and a redirect slower than the "
-                "probe budget; returning the CatalogPage either way so the "
-                "caller can tell them apart via the flash / URL.",
-                catalog.PATH,
-                self._probe_timeout,
-                self.PATH,
+                "Registration did not land on %s; the browser is on %s.",
+                catalog.PATH, self.page.url,
             )
             return catalog
         return catalog.wait_until_loaded()
@@ -131,7 +124,7 @@ class RegisterPage(BasePage):
     @allure.step("Submit registration (expecting failure)")
     def submit_expecting_failure(self) -> "RegisterPage":
         """Submit; server rejects (duplicate email / mismatched password) and re-renders /register."""
-        self._submit_button.click()
+        self._click_and_load(self._submit_button)
         # Gate on the PAGE-UNIQUE submit button, not on the email field.
         # ``input[name=email]`` is the one locator this class documents as NOT
         # discriminating (see is_page_loaded): /login and /admin/login carry it

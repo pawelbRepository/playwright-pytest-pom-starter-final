@@ -1,3 +1,7 @@
+# LF in the repository, whatever the machine: a copy committed with CRLF would
+# conflict in every file with each later update of the starter.
+* text=auto
+
 # A shell script with CRLF endings fails under sh ("\r: command not found"),
 # and core.autocrlf would give it CRLF on a Windows checkout.
 *.sh text eol=lf

@@ -1,17 +1,17 @@
 [
   {
-    "name": "Element not found",
+    "name": "Application or browser failed",
     "matchedStatuses": ["broken"],
-    "messageRegex": ".*TimeoutError.*"
+    "messageRegex": "^(\\S*NavigationHTTPError: |RuntimeError: Download [^\\n]* could not be fetched: HTTP |playwright\\.\\S*Error: [^\\n]*(net::ERR_|NS_ERROR_|ECONNREFUSED|ECONNRESET|ENOTFOUND|socket hang up|Could not connect|has been closed|crashed|is not found at|Executable doesn't exist))[\\s\\S]*"
   },
   {
-    "name": "Assertion failure",
+    "name": "Element or page not there in time",
+    "matchedStatuses": ["broken", "failed"],
+    "messageRegex": "^(\\S*TimeoutError: |RuntimeError: (Navigation landed on |\\S+ is not signed in: )|AssertionError: [\\s\\S]*\\nError: element\\(s\\) not found)[\\s\\S]*"
+  },
+  {
+    "name": "Wrong value or state",
     "matchedStatuses": ["failed"],
-    "messageRegex": ".*AssertionError.*"
-  },
-  {
-    "name": "Setup / teardown error",
-    "matchedStatuses": ["broken"],
-    "messageRegex": ".*fixture.*|.*setup.*"
+    "messageRegex": "^AssertionError(?!: [\\s\\S]*\\nError: element\\(s\\) not found)[\\s\\S]*"
   }
 ]

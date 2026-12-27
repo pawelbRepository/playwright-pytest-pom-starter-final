@@ -53,6 +53,18 @@ class TestAssertionPassLog:
 
         assert caplog.records[0].getMessage().endswith("=>  'a  b' == 'a  b'")
 
+    @allure.story("With masking on, the compared values stay out of the log")
+    @pytest.mark.regression
+    @pytest.mark.parametrize("knobs", [{"mask_personal_data": True}, {"log_locate_values": False}])
+    def test_values_are_withheld(self, caplog, monkeypatch, knobs):
+        caplog.set_level(logging.INFO, logger=conftest.logger.name)
+        monkeypatch.setattr(conftest, "get_settings", lambda: Settings(**knobs))
+
+        conftest.pytest_assertion_pass(_item(), 7, "name == expected", "'John Doe' == 'John Doe'")
+
+        assert "name == expected" in caplog.text
+        assert "John Doe" not in caplog.text
+
     @allure.story("A browser-free framework test's passing asserts are not logged")
     @pytest.mark.regression
     def test_framework_tests_are_not_logged(self, caplog):
@@ -133,9 +145,9 @@ class TestFailureLog:
             conftest, "get_settings", lambda: SimpleNamespace(screenshot_on_failure=False)
         )
         report = SimpleNamespace(
-            failed=True, when="call", longreprtext="AssertionError: 1 != 2", nodeid="n",
+            failed=True, when="call", longreprtext="AssertionError: 1 != 2", nodeid="n", longrepr=None, sections=[],
         )
-        hook = conftest.pytest_runtest_makereport(_item(execution_count=2), None)
+        hook = conftest.pytest_runtest_makereport(_item(execution_count=2), SimpleNamespace(excinfo=None))
         next(hook)
 
         with caplog.at_level(logging.ERROR, logger=conftest.logger.name):
@@ -149,8 +161,8 @@ class TestFailureLog:
     @allure.story("A passing report logs nothing at ERROR")
     @pytest.mark.regression
     def test_passing_report_logs_no_failure(self, caplog):
-        report = SimpleNamespace(failed=False, when="call", longreprtext="")
-        hook = conftest.pytest_runtest_makereport(_item(), None)
+        report = SimpleNamespace(failed=False, when="call", longreprtext="", longrepr=None, sections=[])
+        hook = conftest.pytest_runtest_makereport(_item(), SimpleNamespace(excinfo=None))
         next(hook)
 
         with caplog.at_level(logging.ERROR, logger=conftest.logger.name):

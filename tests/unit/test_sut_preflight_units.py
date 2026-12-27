@@ -33,6 +33,7 @@ import allure
 import pytest
 
 from config.settings import Settings, override_settings, reset_settings
+from core.types import AppVersion
 from tests import conftest
 from tests.conftest import (
     assert_sut_is_up,
@@ -43,6 +44,8 @@ from tests.conftest import (
 
 # The repo root, derived from THIS file rather than from the cwd — see _config().
 _REPO_ROOT = Path(__file__).resolve().parents[2]
+_PLAIN_HTTP = ssl.SSLError(1, "wrong version number")
+_PLAIN_HTTP.reason = "WRONG_VERSION_NUMBER"
 
 
 
@@ -138,7 +141,8 @@ class TestNoReportFolderForListings:
 
     @allure.story("A listing invocation produces no report, so it gets no folder")
     @pytest.mark.parametrize(
-        "flag", ["collectonly", "setupplan", "showfixtures", "show_fixtures_per_test"]
+        "flag",
+        ["collectonly", "setupplan", "showfixtures", "show_fixtures_per_test", "markers", "help"],
     )
     @pytest.mark.regression
     def test_listing_flags_produce_no_report(self, flag):
@@ -298,6 +302,65 @@ class TestAssertSutIsUp:
         monkeypatch.setattr("urllib.request.urlopen", _raise)
         assert_sut_is_up("https://sso.example.com")  # the server answered
 
+    @allure.story("A server that ends the TLS handshake is UP: it wants a client certificate")
+    @pytest.mark.regression
+    @pytest.mark.parametrize(
+        ("error", "up"),
+        [
+            (urllib.error.URLError(ssl.SSLError(1, "alert certificate required")), True),
+            (ConnectionResetError(10054, "reset by peer"), True),  # how Windows reports it
+            (urllib.error.URLError(ssl.SSLCertVerificationError(1, "self-signed")), False),
+            (urllib.error.URLError(_PLAIN_HTTP), False),
+        ],
+        ids=["TLS alert", "connection reset", "certificate we reject", "plain HTTP behind https://"],
+    )
+    def test_refused_handshake_counts_as_up(self, monkeypatch, error, up):
+        def _raise(*_a, **_k):
+            raise error
+
+        monkeypatch.setattr("urllib.request.urlopen", _raise)
+        if up:
+            assert_sut_is_up("https://mtls.example.com")
+            with pytest.raises(pytest.exit.Exception):  # over plain HTTP it means "down"
+                assert_sut_is_up("http://mtls.example.com")
+        else:
+            with pytest.raises(pytest.exit.Exception):
+                assert_sut_is_up("https://mtls.example.com")
+
+    @allure.story("The probe waits as long as the browser would")
+    @pytest.mark.regression
+    def test_limit_is_the_page_load_tier(self, monkeypatch):
+        seen: dict = {}
+
+        class _Response:
+            def close(self):
+                pass
+
+        monkeypatch.setattr(
+            "urllib.request.urlopen", lambda *_a, **k: seen.update(k) or _Response()
+        )
+        override_settings(Settings(page_load_timeout=42.0))
+        try:
+            assert_sut_is_up("http://localhost:5002")
+        finally:
+            reset_settings()
+        assert seen["timeout"] == 42.0
+
+    @allure.story("https://user:password@host works in the browser, so it must pass here")
+    @pytest.mark.regression
+    def test_the_login_in_the_address_is_left_out_and_not_printed(self, monkeypatch):
+        asked = []
+
+        def _refuse(address, **_k):
+            asked.append(address)
+            raise urllib.error.URLError("connection refused")
+
+        monkeypatch.setattr("urllib.request.urlopen", _refuse)
+        with pytest.raises(pytest.exit.Exception) as excinfo:
+            assert_sut_is_up("https://qa:S3CRET@stage.example.com/app")
+        assert asked == ["https://stage.example.com/app"]
+        assert "https://qa:****@stage.example.com/app" in str(excinfo.value.msg)
+
     @allure.story("A transport failure stops the session, non-zero")
     @pytest.mark.regression
     @pytest.mark.parametrize(
@@ -376,12 +439,12 @@ class TestPreflightTlsMirrorsTheBrowser:
         finally:
             reset_settings()
 
-    @allure.story("Plain HTTP needs no TLS context either way")
+    @allure.story("Plain HTTP is as tolerant: it may redirect to https with an internal certificate")
     @pytest.mark.regression
-    def test_http_passes_no_context(self, monkeypatch):
+    def test_http_passes_the_same_context(self, monkeypatch):
         seen = self._capture_context(monkeypatch)
         assert_sut_is_up("http://localhost:5002")
-        assert seen["context"] is None
+        assert seen["context"].verify_mode == ssl.CERT_NONE
 
 
 def _config(numprocesses=None, workerinput=None, collectonly=False, m="", args=(),
@@ -696,6 +759,7 @@ class TestSpaceSeparatedOptionValues:
 
 
 
+_VERSIONS = [v.value for v in AppVersion]
 _VALID_ENTRY = {
     "APP_URL": "http://127.0.0.1:5002",
     "APP_VERSION": "v2",
@@ -746,16 +810,16 @@ class TestAppVersionWarning:
 
     @allure.story("A value matching no AppVersion member warns, naming it")
     @pytest.mark.regression
-    @pytest.mark.parametrize("bad", ["2", "v2", "2.0 ", "latest"])
+    @pytest.mark.parametrize("bad", [f"v{_VERSIONS[-1]}", f"{_VERSIONS[-1]} ", "no such version"])
     def test_unrecognised_value_warns(self, monkeypatch, bad):
         msgs = [m for m in self._run(monkeypatch, bad) if "matches no AppVersion" in m]
         assert msgs, f"no warning for APP_VERSION={bad!r}"
         assert repr(bad) in msgs[0], "the warning must quote the offending value"
-        assert "1.0" in msgs[0] and "2.0" in msgs[0], "and list what it could have matched"
+        assert all(v in msgs[0] for v in _VERSIONS), "and list what it could have matched"
 
     @allure.story("A canonical value is silent")
     @pytest.mark.regression
-    @pytest.mark.parametrize("good", ["1.0", "2.0"])
+    @pytest.mark.parametrize("good", _VERSIONS)
     def test_canonical_value_is_silent(self, monkeypatch, good):
         assert not [m for m in self._run(monkeypatch, good) if "matches no AppVersion" in m]
 
@@ -774,7 +838,7 @@ class TestEnvironmentShapeIsGated:
 
     ``load_environment`` only proves the file parses and the ``--env`` KEY
     exists.  The entry's shape — required keys, non-empty values, an http(s)
-    ``APP_URL``, an email-shaped ``USER_EMAIL`` — is ``Environment.from_dict``'s
+    ``APP_URL``, a well-formed ``USER_EMAIL`` — is ``Environment.from_dict``'s
     job, and that used to run first in the session-scoped ``env`` fixture, i.e.
     after this gate, after the SUT probe and after the browser launched.  pytest
     caches a session fixture's exception and re-raises it per test, doubled by
@@ -819,12 +883,26 @@ class TestEnvironmentShapeIsGated:
             self._run_gate(monkeypatch, {**_VALID_ENTRY, "APP_URL": "127.0.0.1:5002"})
         assert "APP_URL" in str(exc.value)
 
-    @allure.story("A non-email USER_EMAIL is caught at the same door")
+    @allure.story("An address with parameters or a route is refused: PATH is appended to it")
     @pytest.mark.regression
-    def test_bad_user_email_is_a_usage_error(self, monkeypatch):
+    @pytest.mark.parametrize("url", ["http://sut/?token=x", "http://sut/app#/start", "http://sut/#", "http://sut/?"])
+    def test_a_copied_preview_link_is_a_usage_error(self, monkeypatch, url):
+        with pytest.raises(pytest.UsageError, match=r"before any \? or #"):
+            self._run_gate(monkeypatch, {**_VALID_ENTRY, "APP_URL": url})
+
+    @allure.story("A mistyped address is caught at the same door")
+    @pytest.mark.regression
+    @pytest.mark.parametrize("key", ["USER_EMAIL", "ADMIN_EMAIL"])
+    def test_bad_email_is_a_usage_error(self, monkeypatch, key):
         with pytest.raises(pytest.UsageError) as exc:
-            self._run_gate(monkeypatch, {**_VALID_ENTRY, "USER_EMAIL": "not-an-email"})
-        assert "USER_EMAIL" in str(exc.value)
+            self._run_gate(monkeypatch, {**_VALID_ENTRY, key: "customer@shopmock"})
+        assert key in str(exc.value)
+
+    @allure.story("A login that is not an address is fine")
+    @pytest.mark.regression
+    @pytest.mark.parametrize("login", ["jkowalski", "DOMAIN\\jan"])
+    def test_a_plain_login_name_passes_the_gate(self, monkeypatch, login):
+        self._run_gate(monkeypatch, {**_VALID_ENTRY, "USER_EMAIL": login, "ADMIN_EMAIL": login})
 
     @allure.story("USER_PASSWORD is NOT demanded of the raw JSON")
     @pytest.mark.regression

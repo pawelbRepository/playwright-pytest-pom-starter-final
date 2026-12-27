@@ -9,7 +9,6 @@ and adds wishlist + review locators/methods.
 """
 from __future__ import annotations
 
-import re
 from decimal import Decimal
 
 import allure
@@ -21,9 +20,6 @@ from infrastructure.action_logging import reader_step
 from pages.components.customer_navbar import CustomerNavbar
 from pages.components.flash_messages import FlashMessages
 from utils.money import parse_money
-
-# SKU label is "SKU: <value>" — pure string parsing, not money.
-_SKU_RE = re.compile(r"SKU:\s*(\S+)")
 
 
 class ProductPage(BasePage):
@@ -74,9 +70,7 @@ class ProductPage(BasePage):
 
     @reader_step("Get product SKU")
     def get_sku(self) -> str:
-        raw = self._sku.inner_text().strip()
-        m = _SKU_RE.search(raw)
-        return m.group(1) if m else raw
+        return self._sku.inner_text().strip().removeprefix("SKU:").strip()
 
     @reader_step("Get product price (raw)")
     def get_price_text(self) -> str:
@@ -107,23 +101,13 @@ class ProductPage(BasePage):
 
     @allure.step("Click Add to cart")
     def click_add_to_cart(self) -> "ProductPage":
-        """Submit add-to-cart; mock redirects back to the same product page.
+        """Submit add-to-cart; the app redirects back to the same product page.
 
-        Anchor the post-redirect sync on the success flash (server-rendered
-        on the redirect response) rather than the product name — the name
-        is already in DOM before the submit, so it doesn't prove the
-        redirect completed.
-
-        CAVEAT — that argument holds for the FIRST add only.  The flash is
-        server-rendered and never auto-dismissed, so a SECOND add through
-        the same page object is satisfied instantly by the stale flash the
-        first one left behind, and the wait proves nothing.  No test
-        repeats the action today; one that wants to needs a real
-        navigation gate (``with self.page.expect_navigation():``) instead.
+        The success flash says the server accepted the item, which the product
+        name could not: it is on the page before the click too.
         """
-        self._add_to_cart_button.click()
-        # Inherit the 5 s action default: this is a MUST-PASS post-redirect
-        # sync, not an optional-element probe — the 2 s probe tier wrongly
-        # narrowed its tolerance below every other click's.
+        self._click_and_load(self._add_to_cart_button)
+        # Inherit the 5 s action default: a MUST-PASS wait, not an
+        # optional-element probe.
         self.flash.wait_for_success()
         return self

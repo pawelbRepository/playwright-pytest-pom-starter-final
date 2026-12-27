@@ -48,8 +48,10 @@ DEFAULT_SHIPPING = ShippingAddress(
     country="United Kingdom",
 )
 
+# A public test number whose first and last four digits DIFFER: with 4242…4242 a
+# confirmation that shows the wrong four, or the whole number, looks right.
 VALID_CARD = MockCard(
-    number="4242424242424242",
+    number="4000056655665556",
     expiry="12/30",
     cvv="123",
 )

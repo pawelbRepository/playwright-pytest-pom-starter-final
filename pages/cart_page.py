@@ -83,6 +83,10 @@ class CartPage(BasePage):
         )
 
     @property
+    def _row_form_css(self) -> str:
+        return "form"
+
+    @property
     def _row_quantity_input_css(self) -> str:
         return ".cart-quantity-input"
 
@@ -139,6 +143,12 @@ class CartPage(BasePage):
         qty_input = self._row_for_sku(sku).locator(self._row_quantity_input_css)
         return int(qty_input.input_value() or "0")
 
+    @reader_step("Get cart row form addresses for SKU")
+    def get_row_form_paths(self, sku: str) -> list[str]:
+        """Where the row's Update and Remove forms post to, in that order."""
+        forms = self._row_for_sku(sku).locator(self._row_form_css).all()
+        return [form.get_attribute("action") or "" for form in forms]
+
     @reader_step("Get cart row subtotal for SKU")
     def get_row_subtotal_value(self, sku: str) -> Decimal:
         cell = self._row_for_sku(sku).locator(self._row_subtotal_css)
@@ -157,7 +167,7 @@ class CartPage(BasePage):
         qty_input = row.locator(self._row_quantity_input_css)
         qty_input.scroll_into_view_if_needed()
         qty_input.fill(str(quantity))
-        row.locator(self._row_update_button_css).click()
+        self._click_and_load(row.locator(self._row_update_button_css))
         expect(self._title).to_be_visible()
         return self
 
@@ -165,7 +175,7 @@ class CartPage(BasePage):
     def remove_item(self, sku: str) -> "CartPage":
         remove_btn = self._row_for_sku(sku).locator(self._row_remove_button_css)
         remove_btn.scroll_into_view_if_needed()
-        remove_btn.click()
+        self._click_and_load(remove_btn)
         expect(self._title).to_be_visible()
         return self
 
@@ -204,7 +214,7 @@ class CartPage(BasePage):
                     "selectors no longer matches the template. Nothing was "
                     "clicked; this is a locator/markup problem, not the server."
                 )
-            rows[0].locator(self._row_remove_button_css).click()
+            self._click_and_load(rows[0].locator(self._row_remove_button_css))
             expect(self._title).to_be_visible()
         if not self.is_empty():
             raise RuntimeError(
@@ -230,35 +240,19 @@ class CartPage(BasePage):
     # ── Navigation ───────────────────────────────────────────
     @allure.step("Click Proceed to checkout")
     def click_checkout(self) -> "CheckoutPage":
-        """v1 single-page checkout.  (v2 uses the wizard — see
-        ``click_checkout_unsynced`` + CheckoutWorkflow.)"""
+        """v1 single-page checkout.  v2 overrides this: it opens the wizard."""
         from pages.checkout_page import CheckoutPage
 
-        self._checkout_button.click()
+        self._click_and_load(self._checkout_button)
         checkout = PageFactory.create(CheckoutPage, self.page)
-        self.page.wait_for_url(f"**{checkout.PATH}")
+        self.page.wait_for_url(f"**{checkout.PATH}", wait_until="domcontentloaded")
         return checkout.wait_until_loaded()
-
-    @allure.step("Click checkout (raw, UNSYNCED)")
-    def click_checkout_unsynced(self) -> None:
-        """Click checkout WITHOUT settling the redirect - the caller must sync.
-
-        Named for the contract, not the widget: every other ``click_*`` in the
-        page layer returns a settled destination page object, and a name one
-        word away from ``click_checkout`` made this the easier autocomplete
-        reach for exactly the caller who cannot afford it.
-
-        v1 lands on the single-page ``/checkout``; v2 redirects to
-        ``/checkout/shipping`` — CheckoutWorkflow instantiates the right
-        page object for the active version.
-        """
-        self._checkout_button.click()
 
     @allure.step("Click Continue shopping")
     def click_continue_shopping(self) -> "CatalogPage":
         from pages.catalog_page import CatalogPage
 
-        self._continue_shopping_button.click()
+        self._click_and_load(self._continue_shopping_button)
         catalog = PageFactory.create(CatalogPage, self.page)
-        self.page.wait_for_url(f"**{catalog.PATH}")
+        self.page.wait_for_url(f"**{catalog.PATH}", wait_until="domcontentloaded")
         return catalog.wait_until_loaded()

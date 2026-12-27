@@ -25,14 +25,17 @@ Design rules:
   hook-only checks lives in ``.cursor/baselines/*.txt``; regenerate with
   ``python .cursor/hooks/baseline.py``.
 * No pytest, no network, no imports of the project itself — the guard modules
-  it loads import only ``ast`` and ``pathlib``.
+  it loads import nothing of the project.
 """
 from __future__ import annotations
 
 import ast
+import datetime
+import decimal
 import importlib.util
 import json
 import os
+import pathlib
 import py_compile
 import re
 import subprocess
@@ -59,12 +62,14 @@ PROTECTED_IN = {
     "check_session.py": "pages.versions",
 }
 
-# Files where the test-layer checks do not apply: conftest wires the framework,
-# unit tests poke at Playwright objects through doubles, guards read source.
-LAYER_EXEMPT = ("tests/conftest.py", "tests/unit/", "tests/test_")
+# Fixtures of pytest and pytest-playwright: what is called on them is theirs.
+NATIVE_FIXTURES = {
+    "page", "context", "browser", "playwright", "request", "monkeypatch", "caplog", "capsys", "subtests",
+}
 
-# Attributes that are NOT page-object methods: stdlib, pytest, allure, and the
-# native Playwright surface a page object is allowed to expose through chaining.
+# Attributes that are NOT page-object methods: pytest, allure, Playwright, and
+# below the types a test handles values with.  The receiver is not looked at, so
+# an invented ``catalog.search()`` or ``.sort()`` passes; it fails when it runs.
 KNOWN_ATTRS = {
     # allure / pytest
     "epic", "feature", "story", "severity", "attach", "step", "label", "link",
@@ -83,19 +88,16 @@ KNOWN_ATTRS = {
     "evaluate", "wait_for", "wait_for_url", "wait_for_load_state", "scroll_into_view_if_needed",
     "select_option", "set_input_files", "focus", "blur", "clear", "type",
     "bounding_box", "locator", "close", "content", "new_page", "new_context",
-    # stdlib
-    "casefold", "lower", "upper", "strip", "lstrip", "rstrip", "split", "rsplit",
-    "join", "format", "startswith", "endswith", "replace", "items", "keys",
-    "values", "get", "sort", "append", "extend", "insert", "pop",
-    "add", "update", "index", "remove", "copy", "match", "search",
-    "group", "groups", "sub", "findall", "finditer", "fullmatch", "write_text",
-    "read_text", "read_bytes", "exists", "is_file", "is_dir", "mkdir", "unlink", "glob",
-    "warning", "info", "debug", "error", "exception", "isoformat",
-    "now", "today", "strftime", "total_seconds", "hex", "encode",
-    "decode", "setdefault", "difference", "intersection",
-    "union", "issubset", "issuperset", "isdisjoint", "discard", "reverse", "zfill",
-    "splitlines", "partition", "capitalize", "isdigit", "quantize",
-}
+    "go_back", "expect_popup", "expect_download", "expect_response",
+    # playwright: an API request and its response, a route, a dialog, a download
+    "post", "put", "patch", "delete", "head", "fetch", "dispose", "json", "body", "text",
+    "abort", "continue_", "fulfill", "accept", "dismiss", "save_as", "path",
+    # logging
+    "warning", "info", "debug", "error", "exception",
+}.union(*map(dir, (
+    str, bytes, int, float, list, dict, set, tuple, re.Pattern, re.Match, pathlib.Path,
+    datetime.date, datetime.datetime, datetime.timedelta, decimal.Decimal,
+)))
 
 # The BasePage timeout tiers (core/base_page.py, __init__).
 TIMEOUT_ATTRS = {"_timeout", "_probe_timeout", "_page_load_timeout"}
@@ -167,9 +169,10 @@ def _iter_py(root: str, dirs: tuple[str, ...]):
 
 
 def _defined_names(root: str) -> set[str]:
-    """Every function/method/attribute name the implementation layers define."""
+    """Every function/method/attribute name the implementation layers define, and
+    the helpers beside the tests."""
     names: set[str] = set()
-    for path in _iter_py(root, IMPLEMENTATION_DIRS):
+    for path in _iter_py(root, (*IMPLEMENTATION_DIRS, "tests/e2e")):
         try:
             with open(path, encoding="utf-8") as fh:
                 tree = ast.parse(fh.read())
@@ -205,10 +208,18 @@ def _check_layer_contract(tree: ast.AST, source: str, top: str, rel: str) -> lis
     for node in ast.walk(tree):
         if top in guard._ASSERT_FREE_DIRS and isinstance(node, ast.Assert) and not guard._allowed(lines, node):
             hits.append(f"  line {node.lineno}: assert in {top}/ — judging a value belongs to the test")
+        if any(rel.startswith(f"{d}/") for d in guard._PAGE_SELECTOR_DIRS):
+            what = guard._page_selector_call(node)
+            if what and not guard._allowed(lines, node):
+                hits.append(f"  line {node.lineno}: {what} — act on a named getter of the page object")
         if any(rel.startswith(f"{d}/") for d in guard._LOCATOR_FREE_DIRS):
             what = guard._locator_api_breach(node)
             if what and not guard._allowed(lines, node):
                 hits.append(f"  line {node.lineno}: {what} — add a reader or an action to the page object")
+        if any(rel.startswith(f"{d}/") for d in ("pages", *guard._LOCATOR_FREE_DIRS)):
+            what = guard._foreign_private(node)
+            if what and not guard._allowed(lines, node):
+                hits.append(f"  line {node.lineno}: {what} is private — call a public method of that object")
     return hits
 
 
@@ -223,6 +234,8 @@ def _check_assertion_strength(tree: ast.AST) -> list[str]:
             continue
         for line in guard._presence_assertions(fn):
             hits.append(f"  line {line}: {fn.name} asserts only that a widget is present — use it and assert what happened")
+        for line in guard._ineffective(fn):
+            hits.append(f"  line {line}: {fn.name} — this assertion can never turn the test red (a constant, a method without its (), or a swallowed failure)")
         for line in guard._tautologies(fn):
             hits.append(f"  line {line}: tautology — both sides are the same reading, so this cannot fail")
     return hits
@@ -275,7 +288,7 @@ def _check_ghost_calls(tree: ast.AST, rel: str, defined: set[str], baseline: set
             continue
         # The ROOT, not the immediate receiver: ``pytest.mark.smoke(...)`` is
         # rooted in ``pytest`` too.
-        if _root_name(node.func.value) in external:
+        if _root_name(node.func.value) in external | NATIVE_FIXTURES:
             continue
         attr = node.func.attr
         if attr.startswith("_") or attr in KNOWN_ATTRS or attr in defined or attr in seen:
@@ -286,8 +299,8 @@ def _check_ghost_calls(tree: ast.AST, rel: str, defined: set[str], baseline: set
         hits.append(
             f"  line {node.lineno}: .{attr}(...) is defined NOWHERE in "
             f"{' '.join(d + '/' for d in IMPLEMENTATION_DIRS)} — do not invent a "
-            "control; read the template in mock_app/ and add the method to the "
-            "page object, or report the gap"
+            "control; read the application's own markup, its source or the running "
+            "page, and add the method to the page object, or report the gap"
         )
     return hits
 
@@ -414,6 +427,8 @@ def _check_testcase_links(tree: ast.AST, rel: str, root: str) -> list[str]:
     # Its own reader, not tests/test_test_case_corpus.py's: that guard imports
     # tests.conftest, which this hook must not.  Same shapes as the guard:
     # class methods and module-level tests, the id positional or as ``url=``.
+    if not os.path.isdir(os.path.join(root, "test-cases")):
+        return []                   # this project keeps its cases in a tracker
     hits = []
     owners = [(cls.name, cls.body) for cls in ast.walk(tree) if isinstance(cls, ast.ClassDef)]
     owners.append((None, getattr(tree, "body", [])))
@@ -552,10 +567,9 @@ def main() -> None:
         add("Protected import removed:", _check_protected_imports(tree, rel_posix))
         add("Layer contract (rule: 05-layer-contract):", _check_layer_contract(tree, source, top_level, rel_posix))
 
-        if top_level == "tests" and not any(rel_posix.startswith(x) for x in LAYER_EXEMPT):
+        if rel_posix.startswith("tests/e2e/"):
             add("Ghost call — method does not exist (rule: 05-layer-contract):",
                 _check_ghost_calls(tree, rel_posix, _defined_names(root), _load_baseline("ghost_calls")))
-        if rel_posix.startswith("tests/e2e/"):
             add("Weak test — it cannot fail, or proves only presence (rule: tests):",
                 _check_assertion_strength(tree))
             add("Test-case link out of step (rule: tests):", _check_testcase_links(tree, rel_posix, root))

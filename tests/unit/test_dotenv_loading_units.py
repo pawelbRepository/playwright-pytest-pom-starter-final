@@ -31,6 +31,7 @@ import pytest
 from dotenv import load_dotenv
 
 from config.settings import Settings, assert_known_env_vars
+from tests.conftest import _load_env_file
 
 
 @allure.epic("Framework")
@@ -89,6 +90,15 @@ class TestDotenvReachesSettingsThroughEnviron:
             "load_dotenv wrote into the REAL process environment — a later test "
             "asserting a pristine Settings() default would fail for no visible reason"
         )
+
+    @allure.story("A file saved with a BOM keeps its first variable")
+    @pytest.mark.regression
+    def test_bom_does_not_swallow_the_first_key(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(os, "environ", dict(os.environ))
+        env_file = tmp_path / ".env"
+        env_file.write_text("FW_DEFAULT_TIMEOUT=7.5\n", encoding="utf-8-sig")
+        _load_env_file(env_file)
+        assert Settings().default_timeout == 7.5
 
     @allure.story("A non-FW_ key in the file cannot break the model")
     @pytest.mark.regression

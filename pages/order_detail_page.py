@@ -1,6 +1,7 @@
 """Single-order detail view — ``/account/orders/<id>``."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 from decimal import Decimal
 
 from playwright.sync_api import Locator, Page, expect
@@ -11,6 +12,15 @@ from infrastructure.action_logging import reader_step
 from pages.components.customer_navbar import CustomerNavbar
 from pages.components.flash_messages import FlashMessages
 from utils.money import parse_money
+
+
+@dataclass(frozen=True)
+class OrderLine:
+    """One line of a placed order, as its detail page shows it."""
+
+    name: str
+    quantity: int
+    subtotal: Decimal
 
 
 class OrderDetailPage(BasePage):
@@ -42,6 +52,10 @@ class OrderDetailPage(BasePage):
     def _total(self) -> Locator:
         return self.page.locator("#order-detail-total")
 
+    @property
+    def _line_cells(self) -> Locator:
+        return self.page.locator("#order-detail-items tbody td")
+
     # ── Readiness ────────────────────────────────────────────
     def is_page_loaded(self) -> bool:
         return self._number.is_visible()
@@ -69,3 +83,13 @@ class OrderDetailPage(BasePage):
     @reader_step("Get payment summary from detail")
     def get_payment_text(self) -> str:
         return self._payment.inner_text().strip()
+
+    @reader_step("Get order lines from detail")
+    def get_lines(self) -> list[OrderLine]:
+        """The ordered products, in DOM order: name, quantity, line subtotal."""
+        cells = [text.strip() for text in self._line_cells.all_inner_texts()]
+        # Columns: Product | Unit price | Qty | Subtotal.
+        return [
+            OrderLine(name, int(quantity), parse_money(subtotal))
+            for name, _unit_price, quantity, subtotal in zip(*[iter(cells)] * 4, strict=True)
+        ]

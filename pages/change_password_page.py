@@ -100,14 +100,14 @@ class ChangePasswordPage(BasePage):
         """
         from pages.profile_page import ProfilePage
 
-        self._submit_button.click()
+        self._click_and_load(self._submit_button)
         profile = PageFactory.create(ProfilePage, self.page)
-        self.page.wait_for_url(f"**{profile.PATH}")
+        self.page.wait_for_url(f"**{profile.PATH}", wait_until="domcontentloaded")
         return profile.wait_until_loaded()
 
     @allure.step("Submit change-password (expecting failure)")
     def click_submit_expecting_failure(self) -> "ChangePasswordPage":
-        self._submit_button.click()
+        self._click_and_load(self._submit_button)
         expect(self._title).to_be_visible()
         return self
 

@@ -13,7 +13,7 @@ paths, all of which need POSIX equivalents.
 
 ### 1.1 Install
 
-Requires **Python 3.13+**. Install the framework and its test dependencies
+Requires **Python 3.11+**. Install the framework and its test dependencies
 (`[project].dependencies` in `pyproject.toml`, plus the `dev` extra with
 `pyflakes` for the pre-commit script) and the mock app's Flask stack from the
 repo root, then install the browser binaries:
@@ -111,7 +111,9 @@ $env:TEST_ADMIN_PASSWORD = 'Admin123!' # admin@shopmock.io
 If `TEST_PASSWORD` is empty, the whole e2e suite skips at session-fixture setup
 (the `env_config` gate). A missing `TEST_ADMIN_PASSWORD` does **not** skip the
 suite — only the admin tests skip, lazily and per-test (via
-`require_admin_credentials`); customer flows still run. For a login-less e2e SUT
+`require_admin_credentials`); customer flows still run, and the run then ends
+with exit code 4 instead of 0. A deliberate customer-only run is
+`pytest -m "not admin"`: the `admin` marker is added automatically. For a login-less e2e SUT
 (SSO / anonymous), set `FW_REQUIRE_AUTHENTICATION_DATA=false` to lift the gate.
 (Browser-free framework tests — `pytest -m framework` — never request the
 credential gate, so they need neither credentials nor this flag.)
@@ -123,6 +125,12 @@ credential gate, so they need neither credentials nor this flag.)
 > executed** — indistinguishable from success in any dashboard reading the exit
 > code.  Same code as the SUT pre-flight (§3.7), and for the same reason: the
 > run was started wrong, nothing actually failed.
+>
+> A run in which something passed ends with 4 as well when any test skipped for a
+> missing password (`TEST_PASSWORD`, `TEST_ADMIN_PASSWORD`, or the
+> `TEST_<ROLE>_PASSWORD` of a role you added): API or framework tests in the same
+> run must not cover for it.  To leave tests out on purpose, select:
+> `-m "not admin"`, `-m "not e2e"`.
 >
 > It fires on the *outcome*, not on the cause, so a forced incoherent selection
 > (`-m v2 --env shopmock_v1`, where the `v2_env` gate skips every item) is caught
@@ -159,9 +167,17 @@ Note what a plain `pytest` already does before you reach for extra flags
 
 - **Retries a failing test once** — `--reruns=1 --reruns-delay=2`. Anything that
   fails twice in a row is treated as a real regression, not a transient flake.
-- **Retains trace, video, and screenshot on FAILURE only** —
-  `--tracing=retain-on-failure`, `--video=retain-on-failure`,
-  `--screenshot=only-on-failure`.
+- **Retains trace and screenshot on FAILURE only** —
+  `--tracing=retain-on-failure`, `--screenshot=only-on-failure`. Video is off;
+  ask for it with `--video=retain-on-failure`.
+- **Names the tests that needed the retry** at the end of the run (`-rfER`).
+  Without `-n`, `--fail-on-flaky` makes such a run end with exit code 7
+  instead of 0; under `-n` the option does nothing.
+- **Does not limit the time of one test.** Every wait has a limit, but a page stuck
+  in an endless script can block a test for good. For an unattended run add
+  `-o faulthandler_timeout=300 -o faulthandler_exit_on_timeout=true`: after five
+  minutes in one test the run ends (under `-n`, only that worker, and the test is
+  reported as crashed). Leave it out while debugging, or it ends your breakpoint.
 - **Writes the verdicts into `test.log`**, next to the action trail that led to
   them: an `ASSERT OK <nodeid> (line N): <expression>  =>  <values>` line for
   every passing `assert` in an e2e test or a conftest fixture
@@ -170,9 +186,11 @@ Note what a plain `pytest` already does before you reach for extra flags
   framework's own output), and a
   `FAILED <nodeid> (<phase>, attempt N):` block for every failure. A green run
   therefore records WHAT it compared — the values a later failure is diffed
-  against. Two consequences: never `assert` on a secret (the passing line would
-  log it), and after toggling the hook delete the `__pycache__` folders, or the
-  cached rewritten test modules keep it silent.
+  against. With `FW_MASK_PERSONAL_DATA=true` or `FW_LOG_LOCATE_VALUES=false` the
+  passing line keeps the expression and withholds the values. A password from the
+  configuration shows as `****`; wrap any other secret you compare in `Secret`. After
+  toggling the hook delete the `__pycache__` folders, or the cached rewritten test
+  modules keep it silent.
 - **Prints the full assertion message** in the "short test summary info" —
   `-vv`, because below verbosity 2 pytest cuts that line to the terminal width.
 - **Times every persistent-context teardown** — one
@@ -266,9 +284,11 @@ flaky pass from hiding behind the configured retry.
 
 ### 3.3 Select by marker
 
-Registered markers: `smoke`, `regression`, `e2e`, `framework`, `v2`, `v1_only`,
-`destructive`, `parallel_safe`, `no_video` (that last one selects nothing useful
-— it switches recording off for one test, see [§2](#2-default-capture-behavior)).
+Registered markers: `smoke`, `regression`, `e2e`, `framework`, `admin`, `v2`,
+`v1_only`, `destructive`, `parallel_safe`, `read_only`, `no_video` (that last one selects
+nothing useful — it switches recording off for one test, see
+[§2](#2-default-capture-behavior)). A `smoke` test is not marked `regression`
+too: the whole suite is `pytest` without `-m`, not `pytest -m regression`.
 
 ```powershell
 pytest -m smoke
@@ -291,6 +311,11 @@ pytest -m framework
 > collection log says so when a `-k` run leaves them out.
 > **CI therefore needs its own step for them** — see
 > [CI hints](README.md#ci-hints).
+>
+> **Your own browser-free tests elsewhere** (`tests/api/`, say) are not
+> `framework` tests: a run with them needs `config/environments.json`, with `-n`
+> the application must be up as well, and a test that takes `env` needs
+> `TEST_PASSWORD`.  Tests that need none of these belong in `tests/unit/`.
 >
 > They also run with your `FW_*` variables stripped.  `Settings()` reads the
 > environment by design, so a shell carrying `FW_USE_BROWSER_PROFILE=true` from
@@ -386,7 +411,7 @@ Properties worth knowing:
 - **An entry that loads but is unusable dies at the same door.** Finding the
   `--env` key only proves the file parses and the name exists; the entry itself
   still has to build an `Environment` — required keys present and non-empty, an
-  http(s) `APP_URL`, an email-shaped `USER_EMAIL`. That check used to run first
+  http(s) `APP_URL`, a well-formed `USER_EMAIL`. That check used to run first
   in the session-scoped `env` fixture, i.e. after the gate, after the SUT probe
   and after the browser launched, so one missing `USER_NAME` over six tests
   measured as **"6 errors, 6 rerun"** and exit 1. It now runs in the gate: one
@@ -445,6 +470,10 @@ compose with the profile; a captured session does not.
 > not point `FW_USER_DATA_DIR` at your personal everyday Chrome profile; give
 > the framework its own (the default `.browser-profile` under the repo root,
 > which every run suffixes with its environment: `.browser-profile-shopmock_v1`).
+>
+> **A test can sign the profile out.** One that needs the sign-in form (another
+> user, a registration) deletes the application's own cookies first. Those of
+> other sites, such as a single-sign-on, stay.
 
 ```powershell
 # A. Persistent profile — sign in ONCE, later runs start authenticated
@@ -467,8 +496,8 @@ $env:FW_REQUIRE_AUTHENTICATION_DATA = 'false'
 ```
 
 **Did any of it work? `check_session.py`.** The e2e suite cannot answer that
-question: every test signs in explicitly, so it passes whether or not a session
-was carried in. This probe does the opposite — it opens the catalog with the
+question: a test without a session signs in through the form, so it passes
+whether or not one was carried in. This probe does the opposite — it opens the catalog with the
 framework's own `Settings` and page objects and *only reports* who the browser
 thinks you are, so what it proves is what the tests would get:
 
@@ -499,7 +528,9 @@ It exits **0** when signed in, **1** when anonymous, and **2** when the SUT
 wrong path) — so a scripted caller stops reading a 404 page as a confident
 anonymous verdict, and **3** when the catalog did not load at all (nothing
 listening, wrong port, a timeout, a TLS or certificate failure) — one
-`UNREACHABLE — …` line naming the cause instead of a traceback. One
+`UNREACHABLE — …` line naming the cause instead of a traceback. **4** means the
+browser did not start with these settings: a wrong certificate passphrase, a
+missing session file, an unknown channel. One
 caveat before you branch on these: argparse also exits **2** on a usage error,
 so a mistyped flag is indistinguishable from an HTTP error by code alone (the
 printed line tells them apart). `--headed` shows the window, `--url` overrides just the address of the
@@ -526,26 +557,18 @@ session. Point `FW_STORAGE_STATE` at it. Captured sessions **expire**: when the
 suite starts failing at the first navigation, re-capture before debugging
 anything else.
 
-**First run with a profile** (mechanism A) opens a real browser window and waits
-for you to authenticate — run it headed:
+**First run with a profile** (mechanism A): sign in once by hand, in the window
+this opens. A test run does not wait for you; `--pause` does:
 
 ```powershell
-pytest -m smoke --headed -x
+python check_session.py --headed --pause     # sign in (ShopMock: tick "Remember me"), then press Enter here
 ```
 
-Then verify the profile actually carries a session, and that the second run does
-not ask again:
+Then check that the profile carries the session, and that the switch controls it:
 
 ```powershell
-Get-ChildItem .browser-profile-shopmock_v1\Default\Network\Cookies   # exists and is non-empty (under -n: ...-shopmock_v1-gwN)
-pytest -m smoke --headed -x                              # should start signed in
-```
-
-To confirm the switch really controls it, turn it off and watch the login come
-back:
-
-```powershell
-$env:FW_USE_BROWSER_PROFILE = 'false'; pytest -m smoke --headed -x
+python check_session.py                      # SIGNED IN
+$env:FW_USE_BROWSER_PROFILE = 'false'; python check_session.py    # ANONYMOUS
 Remove-Item Env:\FW_USE_BROWSER_PROFILE
 ```
 
@@ -709,8 +732,9 @@ Artifacts are written under `reports/`. The exact layout depends on
 
 > **`reports/` is never pruned — that is deliberate, but budget for it.** Every
 > invocation that can produce an artefact gets its own folder, and nothing ever
-> deletes one. Invocations that only PRINT — `--collect-only`, `--setup-plan`,
-> `--fixtures`, `--fixtures-per-test` — get no folder, no log file and no HTML
+> deletes one (only the flat layout reuses `reports/playwright/`: each run
+> empties it first). Invocations that only PRINT — `--collect-only`, `--setup-plan`,
+> `--fixtures`, `--fixtures-per-test`, `--markers`, `--help` — get no folder, no log file and no HTML
 > report, because a report of a run that executed nothing said only "0 tests"
 > while still costing a directory. (`--setup-only` keeps its folder: it really
 > does execute fixture setup, so its `test.log` has content.) That change was
@@ -739,11 +763,25 @@ allure serve reports/run_<ts>_<env>/allure
 allure serve reports/allure_<ts>
 ```
 
-> `allure serve` / `allure` needs the separate **Allure command-line tool**
-> (`scoop install allure` on Windows / `brew install allure` /
-> `npm i -g allure-commandline`) — a Java-based binary, distinct from the
-> `allure-pytest` pip package (which only *writes* the results). If you'd rather
-> not install it, use the self-contained HTML report (§4.3).
+> `allure` is a separate **command-line tool**, distinct from the `allure-pytest`
+> pip package (which only *writes* the results). Both versions work: Allure 2
+> (`npm i -g allure-commandline`, needs Java) and Allure 3 (`npm i -g allure`,
+> needs Node 22.18 or newer, no Java). Start Allure 3 in the repository root, where
+> it finds `allurerc.mjs`; its `serve` prints an address, `--open` opens it too. If
+> you'd rather not install either, use the self-contained HTML report (§4.3).
+
+The **Categories** tab sorts the failures by where to look first:
+
+| Category | What happened |
+|---|---|
+| Application or browser failed | a page, a click or a download gave an HTTP error, nothing answered at the address, or the browser was closed or is not installed |
+| Element or page not there in time | the selector matches nothing, the element stayed disabled or covered, the page did not load in time, another page opened, or the sign-in was refused |
+| Wrong value or state | an `assert` or `expect` got something else than the test expects. Also a false `assert page.has_…()` (the thing may be missing), an `expect` whose selector matches several elements, and a wrong status of an API response |
+| Test defects (Allure 3: Test errors) | an error in the test's own code, or a click or read whose selector matches several elements |
+| Product defects (Allure 3: Product errors) | `pytest.fail(...)`, or a known bug that no longer occurs (strict `xfail`) |
+
+The first three are in `config/categories.json`; the last two are Allure's own, for
+what matches none of them. A failed fixture is sorted by its message, like a test.
 
 A test that automates a manual case (`@allure.testcase("SM-TC-NNN")`) shows a
 link to that case under **Links**. `tests/conftest.py` points it at

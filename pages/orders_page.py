@@ -4,7 +4,6 @@ from __future__ import annotations
 import csv
 import io
 from dataclasses import dataclass
-from decimal import Decimal
 from typing import TYPE_CHECKING
 
 import allure
@@ -14,7 +13,6 @@ from core.base_page import BasePage
 from core.page_factory import PageFactory
 from pages.components.customer_navbar import CustomerNavbar
 from pages.components.flash_messages import FlashMessages
-from utils.money import parse_money
 from infrastructure.action_logging import named, reader_step
 from utils.selector_escape import xpath_literal
 
@@ -98,18 +96,6 @@ class OrdersPage(BasePage):
     def _row_number_css(self) -> str:
         return ".order-number"
 
-    @property
-    def _row_total_css(self) -> str:
-        return ".order-total"
-
-    def _row_for_number(self, order_number: str) -> Locator:
-        """Locator for the orders row containing *order_number*."""
-        return named(
-            self.page.locator(
-                f"xpath={self._row_by_number_xpath.format(number=xpath_literal(order_number))}"
-            ),
-            f"order row {order_number}", owner=self)
-
     def _row_view_btn_for_number(self, order_number: str) -> Locator:
         """Locator for the View link within the row for *order_number*.
 
@@ -158,19 +144,13 @@ class OrdersPage(BasePage):
             for text in self._row_any.locator(self._row_number_css).all_inner_texts()
         ]
 
-    @reader_step("Get order totals by order number")
-    def get_order_totals(self) -> dict[str, Decimal]:
-        """Every row's total keyed by its order number, in DOM order.
-
-        Two whole-column reads, not one per row, with the readiness wait of
-        :meth:`get_visible_order_numbers`; a re-render between them that changes
-        the row count raises instead of pairing numbers with the wrong totals.
-        """
-        numbers = self.get_visible_order_numbers()
-        if not numbers:
-            return {}
-        totals = self._row_any.locator(self._row_total_css).all_inner_texts()
-        return dict(zip(numbers, (parse_money(total) for total in totals), strict=True))
+    @reader_step("Get the rows of the order table")
+    def get_rows(self) -> list[list[str]]:
+        """Number, date, items, total and status of every order, as shown."""
+        if not self.get_visible_order_numbers():
+            return []
+        # A table row's inner text separates its cells with tabs; the last is a button.
+        return [row.split("\t")[:5] for row in self._row_any.all_inner_texts()]
 
     @allure.step("Export orders as CSV")
     def export_csv(self) -> OrdersCsvExport:
@@ -181,7 +161,7 @@ class OrdersPage(BasePage):
         over the session from the download's URL, and the copy a human can open
         is filed under ``FW_DOWNLOAD_DIR`` by ``keep_downloaded_text``.
         """
-        file_name, body = self._download_via(self._export_csv_button.click)
+        file_name, body = self._download_via(lambda: self._export_csv_button.click(no_wait_after=True))
         text = body.decode("utf-8-sig")
         reader = csv.DictReader(io.StringIO(text))
         rows = list(reader)
@@ -191,11 +171,6 @@ class OrdersPage(BasePage):
             saved_path=self.keep_downloaded_text(file_name, text),
         )
 
-    @reader_step("Get total for order number")
-    def get_total_for(self, order_number: str) -> Decimal:
-        cell = self._row_for_number(order_number).locator(self._row_total_css)
-        return parse_money(cell.inner_text())
-
     @allure.step("Click View for order number")
     def click_view_for(self, order_number: str) -> "OrderDetailPage":
         from pages.order_detail_page import OrderDetailPage
@@ -204,7 +179,7 @@ class OrdersPage(BasePage):
         # into view so the footer doesn't intercept the click.
         view_btn = self._row_view_btn_for_number(order_number)
         view_btn.scroll_into_view_if_needed()
-        view_btn.click()
+        self._click_and_load(view_btn)
         detail = PageFactory.create(OrderDetailPage, self.page)
         # Post-navigation sync — OrderDetailPage has no static PATH
         # (order id in URL), so sync on its number via web-first expect.
@@ -216,7 +191,7 @@ class OrdersPage(BasePage):
 
         # Scroll into view in case of many orders accumulated across runs.
         self._first_view_button.scroll_into_view_if_needed()
-        self._first_view_button.click()
+        self._click_and_load(self._first_view_button)
         detail = PageFactory.create(OrderDetailPage, self.page)
         # Post-navigation sync.
         return detail.wait_until_loaded()

@@ -126,7 +126,7 @@ class CheckoutPage(BasePage):
         """Submit single-page checkout → sync on confirmation before returning."""
         from pages.order_confirmation_page import OrderConfirmationPage
 
-        self._place_order_button.click()
+        self._click_and_load(self._place_order_button)
         confirmation = PageFactory.create(OrderConfirmationPage, self.page)
         # OrderConfirmationPage has no static PATH (order id in URL); sync on
         # its title via web-first expect instead of wait_for_url.
@@ -140,9 +140,9 @@ class CheckoutPage(BasePage):
         # the Back-to-cart button can sit below the fold.  Scroll first
         # so the footer doesn't intercept.
         self._back_to_cart_button.scroll_into_view_if_needed()
-        self._back_to_cart_button.click()
+        self._click_and_load(self._back_to_cart_button)
         cart = PageFactory.create(CartPage, self.page)
         # Post-navigation sync.  ``cart.page`` IS ``self.page`` — use self for
         # clarity, and take the pattern from PATH so the route has one owner.
-        self.page.wait_for_url(f"**{cart.PATH}")
+        self.page.wait_for_url(f"**{cart.PATH}", wait_until="domcontentloaded")
         return cart.wait_until_loaded()

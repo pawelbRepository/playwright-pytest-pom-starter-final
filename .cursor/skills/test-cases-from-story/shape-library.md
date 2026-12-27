@@ -1,7 +1,7 @@
 # Shape library
 
 Distilled from the corpus in `test-cases/`: fifteen cases over six user
-stories, thirteen of them paired with the e2e test that automates them. The
+stories, fourteen of them paired with the e2e test that automates them. The
 case files hold the bodies; this file holds the patterns, and it is where to
 start. Part 4 lists the automated suite's own title sentences, which belong to
 the pytest layer.
@@ -23,7 +23,7 @@ the pytest layer.
 | 007 | Coupons | Remove coupon | 4 | yes | the undo verb: both branches of the coupon section |
 | 008 | Wishlist | Persistence across sign-out | 5 | yes | round-trip through a new session |
 | 009 | Wishlist | Remove from My wishlist | 4 | yes | the remove verb, ending on the empty state |
-| 010 | Wishlist | Separate per customer | 6 | no | scope boundary: another customer sees none of it |
+| 010 | Wishlist | Separate per customer | 6 | yes | scope boundary: another customer sees none of it |
 | 011 | User Block | Blocked customer sign-in | 5 | yes | effect felt by the other persona; restores shared seeded data |
 | 012 | Order Status | Shipped, delivered and final | 4 | yes | terminal state DELIVERED |
 | 013 | Order Status | Cancel a paid order | 3 | yes | terminal state CANCELLED |
@@ -33,9 +33,8 @@ the pytest layer.
 Step counts include step 1, the preconditions. They run 3 to 7 and all of them
 read well. **Length is not a split argument.**
 
-The two cases without a twin are the corpus's examples of real behaviour no
-test covers yet: SM-TC-010 needs a second customer signed in after a change,
-and SM-TC-014 needs the admin status filter, which no page object drives.
+The one case without a twin is the corpus's example of real behaviour no test
+covers yet: SM-TC-014 needs the admin status filter, which no page object drives.
 
 ## The area-decomposition template
 
@@ -262,9 +261,9 @@ Raised while building the corpus; unresolved. Ask before assuming.
   PAID or CANCELLED, but every order is created as PAID and no screen produces
   a NEW one. SM-US-05 puts it out of scope; a flow that ever creates NEW orders
   needs its own transition case.
-- **Free delivery methods.** Nothing reads the total with **Local pickup**;
-  **Standard delivery** is pinned only on v2, by
-  `test_customer_can_complete_checkout`, which no case performs (SM-US-01 AC7).
+- **Free delivery methods.** Automated only, on v2: **Standard delivery** by
+  `test_customer_can_complete_checkout` and **Local pickup** by
+  `test_local_pickup_is_free`. No case performs them (SM-US-01 AC7).
 - **Price bounds.** The catalog route keeps both bounds inclusive, but no test
   and no case puts a product exactly on a bound, and SM-US-06 does not say
   whether a product priced at the **Min** value belongs in the list.

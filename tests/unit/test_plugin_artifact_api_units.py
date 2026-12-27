@@ -8,8 +8,8 @@ the artefact policy (a second source of truth for `--tracing` / `--video` /
 `context` fixture drives the plugin's own recorder directly.
 
 That buys consistency at the cost of depending on surface the plugin never
-promised: `_artifacts_recorder` is underscore-private, and the dependency range
-is wide — `pytest-playwright>=0.6,<1.0`.
+promised: `_artifacts_recorder` is underscore-private.  That is one reason the
+plugin is held to the tested minor version.
 
 A *rename* is the benign case, and it is worth being precise about why, because
 the opposite is the intuitive guess. `tests/conftest.py::context` requests

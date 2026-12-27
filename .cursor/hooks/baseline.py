@@ -47,9 +47,9 @@ def collect() -> dict[str, list[str]]:
     out: dict[str, list[str]] = {"ghost_calls": [], "public_locator_api": []}
     defined = H._defined_names(ROOT)
 
-    for path in H._iter_py(ROOT, ("tests",)):
+    for path in H._iter_py(ROOT, ("tests/e2e",)):
         rel = _rel(path)
-        tree = None if any(rel.startswith(x) for x in H.LAYER_EXEMPT) else _parse(path)
+        tree = _parse(path)
         if tree is None:
             continue
         for hit in H._check_ghost_calls(tree, rel, defined, set()):

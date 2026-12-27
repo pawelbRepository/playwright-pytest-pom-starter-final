@@ -1,19 +1,19 @@
 """``Environment`` — one validated entry of ``config/environments.json``.
 
 Turns the raw JSON dict into a frozen dataclass, failing fast and by NAME on
-the mistakes that are otherwise diagnosed deep inside a run: a missing or
-empty required key, an ``APP_URL`` that is not an http(s) URL with a host, and
-an e-mail that does not look like one.  Both passwords are wrapped in
-:class:`utils.secret.Secret`, so they mask themselves in reprs, logs and Allure
-parameters while still filling forms with the real value.
+the mistakes that are otherwise diagnosed deep inside a run: a missing, empty
+or unknown key, an ``APP_URL`` that is not an http(s) URL with a host, and
+a login with an ``@`` that is not an e-mail address.  Every ``*_password`` field
+is wrapped in :class:`utils.secret.Secret`, so it masks itself in reprs, logs and
+Allure parameters while still filling forms with the real value.
 """
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from urllib.parse import urlparse
 
-from utils.secret import Secret
+from utils.secret import Secret, hide_secrets
 
 
 # Practical email validator — not RFC 5321 perfect, but rejects the
@@ -36,9 +36,7 @@ _REQUIRED_KEYS: tuple[str, ...] = (
     "APP_URL", "APP_VERSION", "USER_EMAIL", "USER_NAME", "USER_PASSWORD",
 )
 
-# Optional admin keys (ADMIN_EMAIL / ADMIN_NAME / ADMIN_PASSWORD) are
-# read individually via ``data.get(...)`` in ``from_dict`` — no tuple
-# needed, the absence is the signal.
+# Every other field is optional: it has a default, and an absent key leaves it.
 
 
 @dataclass(frozen=True)
@@ -66,10 +64,10 @@ class Environment:
         # __post_init__ on an already-wrapped value (e.g. dataclasses.replace)
         # would double-wrap into Secret(Secret(pw)), whose real value collapses
         # to '****' — silently corrupting the password.
-        if not isinstance(self.user_password, Secret):
-            object.__setattr__(self, "user_password", Secret(self.user_password))
-        if not isinstance(self.admin_password, Secret):
-            object.__setattr__(self, "admin_password", Secret(self.admin_password))
+        for field in fields(self):
+            value = getattr(self, field.name)
+            if field.name.endswith("_password") and isinstance(value, str) and not isinstance(value, Secret):
+                object.__setattr__(self, field.name, Secret(value))
 
     def __repr__(self) -> str:
         # Delegate masking to Secret.__repr__ so an EMPTY password renders ''
@@ -96,6 +94,16 @@ class Environment:
                 f"Environment config missing required keys: {', '.join(missing)}"
             )
 
+        # A misspelled OPTIONAL key would otherwise look like an absent one, and an
+        # environment without ADMIN_EMAIL quietly skips every admin test.
+        known = {f.name.upper() for f in fields(cls)}
+        unknown = [k for k in data if k not in known and not k.startswith("_")]
+        if unknown:
+            raise ValueError(
+                f"Environment config has unknown keys: {', '.join(unknown)} "
+                f"(known: {', '.join(sorted(known))})"
+            )
+
         empty = [k for k in _REQUIRED_KEYS if k != "USER_PASSWORD" and not data[k]]
         if empty:
             raise ValueError(
@@ -105,27 +113,21 @@ class Environment:
         parsed = urlparse(data["APP_URL"])
         if parsed.scheme not in ("http", "https") or not parsed.netloc:
             raise ValueError(
-                f"APP_URL must be a valid http(s) URL with host — got: {data['APP_URL']!r}"
+                f"APP_URL must be a valid http(s) URL with host — got: {hide_secrets(data['APP_URL'])!r}"
             )
-
-        if not _EMAIL_RE.match(data["USER_EMAIL"]):
+        # Every PATH is appended to it: https://host/?token=x or https://host/# would
+        # open the start page for each of them.
+        if "?" in data["APP_URL"] or "#" in data["APP_URL"]:
             raise ValueError(
-                f"USER_EMAIL must look like an email address — got: {data['USER_EMAIL']!r}"
+                "APP_URL must end before any ? or # (a route like /#/tasks goes into "
+                f"PATH) — got: {hide_secrets(data['APP_URL'])!r}"
             )
 
-        admin_email = data.get("ADMIN_EMAIL", "")
-        if admin_email and not _EMAIL_RE.match(admin_email):
-            raise ValueError(
-                f"ADMIN_EMAIL must look like an email address — got: {admin_email!r}"
-            )
+        # A login may be a plain name (``jkowalski``); with an ``@`` it is an address,
+        # and a typo in it is worth catching here.
+        for key in sorted(k for k in known if k.endswith("_EMAIL")):
+            login = data.get(key) or ""
+            if "@" in login and not _EMAIL_RE.match(login):
+                raise ValueError(f"{key} must look like an email address — got: {login!r}")
 
-        return cls(
-            app_url=data["APP_URL"],
-            app_version=data["APP_VERSION"],
-            user_email=data["USER_EMAIL"],
-            user_name=data["USER_NAME"],
-            user_password=data["USER_PASSWORD"],
-            admin_email=admin_email,
-            admin_name=data.get("ADMIN_NAME", ""),
-            admin_password=data.get("ADMIN_PASSWORD", ""),
-        )
+        return cls(**{f.name: data[f.name.upper()] for f in fields(cls) if f.name.upper() in data})

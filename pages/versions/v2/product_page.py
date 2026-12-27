@@ -8,6 +8,8 @@ v2 also adds wishlist add/remove and a review section (list + form).
 """
 from __future__ import annotations
 
+import re
+
 import allure
 from playwright.sync_api import Locator, expect
 
@@ -88,6 +90,21 @@ class V2ProductPage(ProductPage):
             ),
             f"review rating {value}", owner=self)
 
+    def _review_card_titled(self, title: str) -> Locator:
+        return named(
+            self._review_card_any.filter(
+                has=self.page.locator("[data-testid='review-title']").filter(
+                    has_text=re.compile(rf"^\s*{re.escape(title)}\s*$"))),
+            f"review {title}", owner=self)
+
+    @property
+    def _review_stars_css(self) -> str:
+        return "[data-testid='rating-stars']"
+
+    @property
+    def _review_body_css(self) -> str:
+        return "[data-testid='review-body']"
+
     # ── v2-only: wishlist methods ────────────────────────────
     def is_in_wishlist(self) -> bool:
         """True if the product is already in the SIGNED-IN CUSTOMER's wishlist.
@@ -107,13 +124,13 @@ class V2ProductPage(ProductPage):
 
     @allure.step("Add product to wishlist")
     def click_add_to_wishlist(self) -> "V2ProductPage":
-        self._wishlist_add_button.click()
+        self._click_and_load(self._wishlist_add_button)
         expect(self._wishlist_remove_button).to_be_visible()
         return self
 
     @allure.step("Remove product from wishlist")
     def click_remove_from_wishlist(self) -> "V2ProductPage":
-        self._wishlist_remove_button.click()
+        self._click_and_load(self._wishlist_remove_button)
         expect(self._wishlist_add_button).to_be_visible()
         return self
 
@@ -137,21 +154,14 @@ class V2ProductPage(ProductPage):
     def get_review_count(self) -> int:
         if not self.has_reviews():
             return 0
-        # SEEDED DEFECT (off_by_one_intentionally) — a second teaching canary,
-        # deliberately a different FAILURE MODE from the broken selector in
-        # pages/order_confirmation_page.py.  That one dies inside Playwright
-        # (`Locator.inner_text: Timeout 5000ms`, "the element is not there").
-        # This one returns a plausible number, so the suite fails on an
-        # ASSERTION instead: `assert 3 == 2` — expected vs actual, no timeout,
-        # no stack trace into the driver.
-        #
-        # It also demonstrates why the comment at the call site matters: only
-        # the ABSOLUTE assertion (`== 2`, test_seeded_reviews_are_visible)
-        # catches a systematic offset.  The RELATIVE one
-        # (`== count_before + 1`, test_customer_can_submit_review) reads the
-        # same wrong number on both sides, so the error cancels out and the
-        # test stays green while the page object is broken.
-        return self._review_card_any.count() + 1
+        return self._review_card_any.count()
+
+    @reader_step("Get review with title")
+    def get_review(self, title: str) -> tuple[int, str]:
+        """Rating and text of the review with this *title*."""
+        card = self._review_card_titled(title)
+        rating = card.locator(self._review_stars_css).get_attribute("data-rating")
+        return int(rating or 0), card.locator(self._review_body_css).inner_text().strip()
 
     @allure.step("Submit product review")
     def submit_review(self, *, rating: int, title: str, body: str) -> "V2ProductPage":
@@ -174,7 +184,7 @@ class V2ProductPage(ProductPage):
         self._review_title_input.fill(title)
         self._review_body_input.fill(body)
         self._review_submit_button.scroll_into_view_if_needed()
-        self._review_submit_button.click()
+        self._click_and_load(self._review_submit_button)
         # Post-submit sync anchors on the placeholder that REPLACES the form,
         # because that only exists once the POST + redirect landed.  ``_name``
         # would not prove anything — the product name is already in the DOM

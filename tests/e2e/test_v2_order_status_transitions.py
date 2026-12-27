@@ -6,6 +6,7 @@ import pytest
 
 from test_data.products import SKU_WIRELESS_MOUSE
 from tests.constants.order_status import (
+    ORDER_STATUSES_V2,
     STATUS_CANCELLED,
     STATUS_DELIVERED,
     STATUS_PAID,
@@ -75,7 +76,7 @@ class TestV2OrderStatusTransitions:
 
         with allure.step(f"{STATUS_DELIVERED} is final — no further transition buttons"):
             assert detail.is_status_final()
-            assert not detail.has_transition_to(STATUS_SHIPPED)
+            assert not any(detail.has_transition_to(status) for status in ORDER_STATUSES_V2)
 
     @allure.testcase("SM-TC-013")
     @allure.story("PAID order can be cancelled (alternate branch)")
@@ -94,3 +95,9 @@ class TestV2OrderStatusTransitions:
             detail.transition_to(STATUS_CANCELLED)
             assert detail.get_status() == STATUS_CANCELLED
             assert detail.is_status_final()
+            assert not any(detail.has_transition_to(status) for status in ORDER_STATUSES_V2)
+
+        with allure.step("The server refuses a change the page does not offer"):
+            assert detail.request_transition(STATUS_SHIPPED) == 200
+            detail.refresh()
+            assert detail.get_status() == STATUS_CANCELLED

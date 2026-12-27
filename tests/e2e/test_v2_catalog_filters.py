@@ -7,6 +7,7 @@ import pytest
 from test_data.categories import CATEGORY_ELECTRONICS
 from test_data.products import (
     SKU_COFFEE_MUG,
+    SKU_HEADPHONES,
     SKU_MECHANICAL_KEYBOARD,
     SKU_MONITOR_27,
     SKU_NOTEBOOK_A5,
@@ -74,8 +75,9 @@ class TestV2CatalogFilters:
         catalog.select_sort("price_desc").click_apply_filters()
 
         skus = catalog.get_visible_skus()
-        assert skus[0] == SKU_MONITOR_27, (
-            f"Highest-priced product should be first, got {skus[:3]}"
+        # Two products: the monitor alone also leads the default order, by name.
+        assert skus[:2] == [SKU_MONITOR_27, SKU_HEADPHONES], (
+            f"The two most expensive products should come first, got {skus[:3]}"
         )
 
     @allure.story("Reset filters restores the full catalog")

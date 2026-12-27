@@ -105,7 +105,7 @@ class WishlistPage(BasePage):
     def remove_item(self, sku: str) -> "WishlistPage":
         btn = self._card_for_sku(sku).locator(self._card_remove_button_css)
         btn.scroll_into_view_if_needed()
-        btn.click()
+        self._click_and_load(btn)
         expect(self._title).to_be_visible()
         return self
 

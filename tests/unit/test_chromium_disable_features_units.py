@@ -345,8 +345,8 @@ class TestDisableFeaturesExtendsPlaywright:
         pinned, installed = set(_PLAYWRIGHT_DISABLED_FEATURES), set(parsed.features)
         # COVERAGE, not equality.  Ours is emitted last and therefore REPLACES
         # Playwright's, so the property that keeps the browser stable is
-        # "everything the installed driver disables is also in ours".  The
-        # declared range is open at the top (``<2.0``), so a later Playwright
+        # "everything the installed driver disables is also in ours".  After the
+        # Playwright limit is raised, a version
         # that stops disabling something would leave a harmless extra here —
         # Chromium ignores feature names it does not know.  Equality would turn
         # that into a failure and make the guard satisfiable on exactly one

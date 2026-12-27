@@ -34,3 +34,7 @@ class V2OrderDetailPage(OrderDetailPage):
     @property
     def _total(self) -> Locator:
         return self.page.locator("[data-testid='order-detail-total']")
+
+    @property
+    def _line_cells(self) -> Locator:
+        return self.page.locator("[data-testid='order-detail-row'] td")

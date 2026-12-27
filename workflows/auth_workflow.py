@@ -18,7 +18,8 @@ import allure
 from playwright.sync_api import Page
 
 from config.env_model import Environment
-from core.base_page import BasePage
+from config.settings import get_settings
+from core.base_page import BasePage, page_address
 from core.page_factory import PageFactory
 from pages.admin_dashboard_page import AdminDashboardPage
 from pages.admin_login_page import AdminLoginPage
@@ -29,6 +30,12 @@ from pages.register_page import RegisterPage
 # Bound to BasePage so ``_open`` returns the SAME page class it was handed —
 # callers keep their concrete type instead of a widened BasePage.
 _P = TypeVar("_P", bound=BasePage)
+
+
+def _session_carried_in() -> bool:
+    """Can a test start already signed in?  With a saved session or a browser profile."""
+    cfg = get_settings()
+    return cfg.use_storage_state or cfg.use_browser_profile
 
 
 class AuthWorkflow:
@@ -45,17 +52,48 @@ class AuthWorkflow:
         with the rest of ``AuthWorkflow`` (which always returns a ready
         page object).  See INTENTIONAL_DECISIONS.shared.md (Web-first navigation via
         ``wait_for_url`` + the PATH-less ``expect(anchor)`` fallback).
+
+        Its callers need the FORM, which the SUT skips for a signed-in browser, so
+        a carried-in session is dropped first.
         """
+        if _session_carried_in():
+            # Only the application's own cookies: those of a single-sign-on stay.
+            pw_page.context.clear_cookies(domain=urlparse(base_url).hostname)
         page = PageFactory.create(page_cls, pw_page)
         return page.navigate_to_and_wait(base_url)
+
+    @staticmethod
+    def _signed_in(landed: _P, email: str) -> _P:
+        """Return *landed*, or say why the sign-in did not get there.
+
+        The page objects hand the destination back even after a rejection, so
+        without this the test fails later, on a menu that is not there.  Only for
+        sign-ins that must succeed: a test that expects a refusal calls
+        ``sign_in_expecting_failure``.
+        """
+        if landed.is_page_loaded():
+            return landed
+        reason = landed.flash.get_first_message_text() if landed.flash.has_any() else "no message"
+        raise RuntimeError(
+            f"{email} is not signed in: expected {landed.PATH}, the browser is on "
+            f"{landed.current_url} and the page says: {reason}"
+        )
 
     # ── Customer ─────────────────────────────────────────────
 
     @allure.step("Sign in as customer")
     def login_as_customer(self, env: Environment) -> CatalogPage:
-        """Open /login, sign in with env.user_*, return the landed CatalogPage."""
+        """Open /login, sign in with env.user_*, return the landed CatalogPage.
+
+        A carried-in session that is already theirs is used as it is.
+        """
+        if _session_carried_in():
+            catalog = PageFactory.create(CatalogPage, self.page).navigate_to(env.app_url)
+            if catalog.navbar.is_signed_in() and catalog.navbar.get_signed_in_username() == env.user_name:
+                return catalog.wait_until_loaded()
         login = self._open(LoginPage, self.page, env.app_url)
-        return login.sign_in(env.user_email, env.user_password)
+        catalog = login.sign_in(env.user_email, env.user_password)
+        return self._signed_in(catalog, env.user_email)
 
     @allure.step("Open customer login (no submit)")
     def open_customer_login(self, env: Environment) -> LoginPage:
@@ -74,7 +112,7 @@ class AuthWorkflow:
         ``env.app_url`` internally.
         """
         login = self._open(LoginPage, self.page, env.app_url)
-        return login.sign_in(email, password)
+        return self._signed_in(login.sign_in(email, password), email)
 
     @allure.step("Register new customer")
     def register_new_customer(
@@ -94,7 +132,7 @@ class AuthWorkflow:
             email=email,
             password=password,
         )
-        return register.submit()
+        return self._signed_in(register.submit(), email)
 
     @allure.step("Open register (no submit)")
     def open_register(self, env: Environment) -> RegisterPage:
@@ -110,7 +148,7 @@ class AuthWorkflow:
         to the dashboard for a session that is already an authenticated admin,
         so a plain ``navigate_to_and_wait`` mis-lands and raises
         ``RuntimeError: Navigation landed on '/admin', expected '/admin/login'``
-        — both sides go through ``_norm``, so neither carries a trailing slash.  That mattered because
+        — both sides go through ``page_address``, so neither carries a trailing slash.  That mattered because
         the callers most likely to hit it are cleanup finalizers re-opening the
         admin area to undo a mutation: the cleanup then died instead of running,
         the real failure was replaced by a navigation error, and the shared
@@ -123,18 +161,19 @@ class AuthWorkflow:
             raise RuntimeError(
                 f"Environment {env.app_url!r} has no admin account configured: "
                 "ADMIN_EMAIL is empty or absent in config/environments.json. "
-                "(That one key is all ``Environment.has_admin`` tests, so an "
-                "entry carrying ADMIN_EMAIL but no ADMIN_PASSWORD gets past "
-                "this gate and fails LATER — the sign-in silently does not "
-                "land, and the caller trips on the first dashboard read.)"
+                "(That one key is all ``Environment.has_admin`` tests: an "
+                "entry with ADMIN_EMAIL but no ADMIN_PASSWORD gets past this "
+                "gate and is refused at the sign-in.)"
             )
         login = PageFactory.create(AdminLoginPage, self.page)
         login.navigate_to(env.app_url)
 
         dashboard = PageFactory.create(AdminDashboardPage, self.page)
-        if urlparse(self.page.url).path.rstrip("/") == AdminDashboardPage.PATH.rstrip("/"):
+        path = AdminDashboardPage.PATH
+        if page_address(self.page.url, path) == page_address(f"{env.app_url.rstrip('/')}{path}", path):
             return dashboard  # already signed in — the SUT bounced us here
-        return login.sign_in(env.admin_email, env.admin_password)
+        dashboard = login.sign_in(env.admin_email, env.admin_password)
+        return self._signed_in(dashboard, env.admin_email)
 
     @allure.step("Open admin login (no submit)")
     def open_admin_login(self, env: Environment) -> AdminLoginPage:

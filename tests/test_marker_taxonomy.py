@@ -28,7 +28,9 @@ decorators all contribute.
 from __future__ import annotations
 
 import ast
+import functools
 import pathlib
+import re
 
 _E2E_DIR = pathlib.Path(__file__).resolve().parents[0] / "e2e"
 _REPO = pathlib.Path(__file__).resolve().parents[1]
@@ -106,6 +108,9 @@ def _violations() -> list[str]:
                     class_marks = set().union(
                         *(_marks_from_decorator(d) for d in node.decorator_list), set()
                     )
+                    for stmt in node.body:
+                        if isinstance(stmt, ast.Assign) and ast.unparse(stmt.targets[0]) == "pytestmark":
+                            class_marks |= _marks_from_pytestmark(stmt.value)
                     visit(node.body, inherited | class_marks)
                 elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_"):
                     fn_marks = set().union(
@@ -196,6 +201,180 @@ def test_every_e2e_test_declares_exactly_one_severity() -> None:
         "'Writing a New Test', for which level to pick. Offenders:\n  "
         + "\n  ".join(offenders)
     )
+
+
+# pytest-playwright's own fixtures; conftest's are added when they lead to one.
+_BROWSER_FIXTURES = frozenset({
+    "page", "context", "browser", "new_context", "browser_type", "launch_browser", "playwright",
+})
+
+
+def _fixtures_in(tree: ast.AST) -> dict[str, set[str]]:
+    """``{fixture name: names of the arguments it takes}``."""
+    return {
+        fn.name: {arg.arg for arg in fn.args.args}
+        for fn in ast.walk(tree)
+        if isinstance(fn, ast.FunctionDef)
+        and any(ast.unparse(dec).startswith("pytest.fixture") for dec in fn.decorator_list)
+    }
+
+
+def _browser_tests(source: str, shared: dict[str, set[str]], builtin: frozenset[str] = _BROWSER_FIXTURES) -> list[str]:
+    tree = ast.parse(source)
+    local = _fixtures_in(tree)
+    fixtures = {**shared, **local}
+    browser = set(builtin) - set(local)   # a local `page` double is not a browser
+    while more := {n for n, args in fixtures.items() if args & browser} - browser - set(_BROWSER_FIXTURES):
+        browser |= more
+    return [
+        fn.name for fn in ast.walk(tree)
+        if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and fn.name.startswith("test_")
+        and {arg.arg for arg in (*fn.args.args, *fn.args.kwonlyargs)} & browser
+    ]
+
+
+def _misplaced_browser_tests(tests: pathlib.Path) -> list[str]:
+    """``file::test`` for every browser test outside ``tests/e2e``.
+
+    A folder of its own (``tests/api/``) may use ``playwright``: that is how an API
+    test gets its request context, with no browser."""
+    @functools.cache
+    def fixtures_of(folder: pathlib.Path) -> dict[str, set[str]]:
+        conftest = folder / "conftest.py"
+        return _fixtures_in(ast.parse(conftest.read_text(encoding="utf-8"))) if conftest.is_file() else {}
+
+    def visible_from(path: pathlib.Path) -> dict[str, set[str]]:
+        # The nearest conftest.py wins, as in pytest.  Before all of them the sign-in
+        # fixtures of tests/e2e: outside that folder they do not even exist.
+        above = [folder for folder in reversed(path.parents) if folder == tests or tests in folder.parents]
+        return {name: args for folder in (tests / "e2e", *above) for name, args in fixtures_of(folder).items()}
+
+    return [
+        f"{path.relative_to(tests.parent).as_posix()}::{name}"
+        for path in sorted(tests.rglob("test_*.py"))
+        if tests / "e2e" not in path.parents
+        for name in _browser_tests(
+            path.read_text(encoding="utf-8"), visible_from(path),
+            _BROWSER_FIXTURES if path.parent in (tests, tests / "unit") else _BROWSER_FIXTURES - {"playwright"},
+        )
+    ]
+
+
+def test_browser_tests_live_under_tests_e2e() -> None:
+    """Elsewhere the guards do not read them, and a file directly in ``tests/``
+    or in ``tests/unit`` counts as a framework test: a plain ``pytest`` skips it."""
+    offenders = _misplaced_browser_tests(_REPO / "tests")
+    assert not offenders, (
+        "Browser tests belong under tests/e2e/ (subfolders are fine, each with an "
+        "__init__.py: without it two files of one name stop the collection):\n  "
+        + "\n  ".join(offenders)
+    )
+
+
+def test_the_browser_test_detector() -> None:
+    shared = {"signed_in": {"page", "env"}, "env": set()}
+    assert _browser_tests(
+        "def test_a(page): ...\nclass TestX:\n    def test_b(self, signed_in): ...\ndef test_c(env): ...\n", shared,
+    ) == ["test_a", "test_b"]
+    assert _browser_tests("@pytest.fixture\ndef page(): ...\ndef test_d(page): ...\n", shared) == []
+    api = "def test_e(playwright): ...\ndef test_f(page): ...\n"
+    assert _browser_tests(api, shared) == ["test_e", "test_f"]
+    assert _browser_tests(api, shared, _BROWSER_FIXTURES - {"playwright"}) == ["test_f"]
+
+
+def test_the_nearest_conftest_decides_what_a_fixture_is(tmp_path) -> None:
+    for name, source in {
+        "conftest.py": "@pytest.fixture\ndef env(): ...\n@pytest.fixture\ndef task(page): ...\n",
+        "e2e/conftest.py": "@pytest.fixture\ndef task(context): ...\n@pytest.fixture\ndef signed_in(page): ...\n",
+        "e2e/test_ok.py": "def test_a(page): ...\n",
+        "api/conftest.py": "@pytest.fixture\ndef task(playwright, env): ...\n",
+        "api/orders/test_tasks.py": "def test_b(task): ...\n",
+        "test_lost.py": "def test_c(signed_in): ...\n",
+    }.items():
+        (tmp_path / "tests" / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / "tests" / name).write_text(source, encoding="utf-8")
+    assert _misplaced_browser_tests(tmp_path / "tests") == ["tests/test_lost.py::test_c"]
+
+
+def _never_collected(sources: dict[str, str]) -> list[str]:
+    """Tests that pytest leaves out without a word, in ``{file name: source}``.
+    Not seen: a class with a wrong name that only inherits its tests."""
+    trees = {name: ast.parse(source) for name, source in sources.items()}
+    # A class that another one inherits from hands its tests on to it.
+    parents = {
+        ast.unparse(base).split(".")[-1]
+        for tree in trees.values() for node in ast.walk(tree) if isinstance(node, ast.ClassDef)
+        for base in node.bases
+    }
+
+    def functions(body: list[ast.stmt], pattern: str) -> list[ast.stmt]:
+        return [
+            node for node in body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and re.match(pattern, node.name)
+            and not any("fixture" in ast.unparse(dec) for dec in node.decorator_list)
+        ]
+
+    def is_unittest(node: ast.ClassDef) -> bool:    # any class name, any test* method
+        return any(ast.unparse(base).endswith("TestCase") for base in node.bases)
+
+    lost = []
+    for name, tree in trees.items():
+        classes = [
+            node for node in tree.body
+            if isinstance(node, ast.ClassDef) and node.name not in parents and functions(node.body, "test_")
+        ]
+        if not pathlib.PurePath(name).match("test_*.py"):
+            if classes or functions(tree.body, "test_"):
+                lost.append(f"{name}: the file name does not start with test_")
+            continue
+        lost += [
+            f"{name}:{node.lineno}: the class name {node.name} does not start with Test"
+            for node in classes if not node.name.startswith("Test") and not is_unittest(node)
+        ]
+        lost += [
+            f"{name}:{node.lineno}: the name {node.name} does not start with test_"
+            for owner in (tree, *(n for n in tree.body if isinstance(n, ast.ClassDef) and not is_unittest(n)))
+            for node in functions(owner.body, "test[A-Z]")
+        ]
+    return lost
+
+
+def test_pytest_collects_every_test() -> None:
+    """A test in ``cart_test.py`` or in ``class CartTest`` never runs, and nothing says so."""
+    lost = _never_collected({
+        path.relative_to(_REPO).as_posix(): path.read_text(encoding="utf-8")
+        for path in sorted((_REPO / "tests").rglob("*.py"))
+        if path.name != "demo_seeded_defects.py"    # runs only when named, on purpose
+    })
+    assert not lost, (
+        "pytest never runs the tests in these places (python_files, python_classes and "
+        "python_functions in pytest.ini). Rename:\n  " + "\n  ".join(lost)
+    )
+
+
+def test_the_never_collected_detector() -> None:
+    lost = _never_collected({
+        "tests/e2e/cart_test.py": "def test_a(page): ...\n",
+        "tests/e2e/checkout.py": "class TestCheckout:\n    def test_b(self): ...\n",
+        "tests/e2e/test_cart.py": "class CartTest:\n    def test_c(self): ...\n",
+        "tests/e2e/test_login.py": "class TestLogin:\n    def testLogin(self): ...\n",
+        "tests/unit/old_test.py": "class Old(unittest.TestCase):\n    def test_d(self): ...\n",
+    })
+    assert [line.split(":")[0].split("/")[-1] for line in lost] == [
+        "cart_test.py", "checkout.py", "test_cart.py", "test_login.py", "old_test.py",
+    ], lost
+    assert _never_collected({
+        "tests/e2e/conftest.py": "@pytest.fixture\ndef test_user(): ...\n",
+        "tests/e2e/helpers.py": "class Row:\n    def total(self): ...\nclass MenuRules:\n    def test_m(self): ...\n",
+        "tests/e2e/test_ok.py": (
+            "def test_a(page): ...\nclass TestCart:\n    def test_b(self): ...\n"
+            "class Row:\n    def total(self): ...\n"
+            "class CartRules:\n    def test_c(self): ...\n"
+            "class OldTests(unittest.TestCase):\n    def test_d(self): ...\n    def testLogin(self): ...\n"
+            "def testdata(): ...\n"
+        ),
+        "tests/e2e/test_v2.py": "class TestV2Cart(CartRules, helpers.MenuRules): ...\n",
+    }) == []
 
 
 def _registered_markers() -> set[str]:

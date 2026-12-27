@@ -70,14 +70,14 @@ class AdminCategoryFormPage(BasePage):
         """
         from pages.admin_categories_page import AdminCategoriesPage
 
-        self._save_button.click()
+        self._click_and_load(self._save_button)
         categories = PageFactory.create(AdminCategoriesPage, self.page)
-        self.page.wait_for_url(f"**{categories.PATH}")
+        self.page.wait_for_url(f"**{categories.PATH}", wait_until="domcontentloaded")
         return categories.wait_until_loaded()
 
     @allure.step("Click Save (expecting failure)")
     def click_save_expecting_failure(self) -> "AdminCategoryFormPage":
-        self._save_button.click()
+        self._click_and_load(self._save_button)
         expect(self._slug_input).to_be_visible()
         return self
 
@@ -91,7 +91,7 @@ class AdminCategoryFormPage(BasePage):
         """
         from pages.admin_categories_page import AdminCategoriesPage
 
-        self._cancel_button.click()
+        self._click_and_load(self._cancel_button)
         categories = PageFactory.create(AdminCategoriesPage, self.page)
-        self.page.wait_for_url(f"**{categories.PATH}")
+        self.page.wait_for_url(f"**{categories.PATH}", wait_until="domcontentloaded")
         return categories.wait_until_loaded()

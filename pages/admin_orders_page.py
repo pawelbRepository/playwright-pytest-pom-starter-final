@@ -108,9 +108,11 @@ class AdminOrdersPage(BasePage):
         self._row_any.or_(self._empty).first.wait_for(state="visible")
         if self.is_empty():
             return []
+        # One round trip for the whole column, as in ``OrdersPage``: every run
+        # adds orders, and a read per row slows down with each of them.
         return [
-            r.locator(self._row_number_css).inner_text().strip()
-            for r in self._row_any.all()
+            text.strip()
+            for text in self._row_any.locator(self._row_number_css).all_inner_texts()
         ]
 
     @reader_step("Get visible customer emails (admin orders)")
@@ -123,18 +125,12 @@ class AdminOrdersPage(BasePage):
         self._row_any.or_(self._empty).first.wait_for(state="visible")
         if self.is_empty():
             return []
-        return [
-            # ``named`` for two reasons, and the masking one is the load-bearing
-            # half: ``all()`` returns a LIST, so it cannot propagate ``_fw_name``
-            # the way the wrapped derivations do, and the selector says
-            # "customer" rather than "email" — so this address logged in CLEAR
-            # even with FW_MASK_PERSONAL_DATA on.  The label puts the keyword
-            # where ``_mask_loc`` looks.  It also gives the trail a name where it
-            # previously had only a raw selector.
-            named(r.locator(self._row_customer_css), "customer email", owner=self)
-            .inner_text().strip()
-            for r in self._row_any.all()
-        ]
+        # ``named``: the selector says "customer", not "email", so without the
+        # label these addresses would log in CLEAR with FW_MASK_PERSONAL_DATA on.
+        emails = named(
+            self._row_any.locator(self._row_customer_css), "customer email", owner=self
+        )
+        return [text.strip() for text in emails.all_inner_texts()]
 
     @allure.step("Click View for order (admin)")
     def click_view_for(self, number: str) -> "AdminOrderDetailPage":
@@ -143,7 +139,7 @@ class AdminOrdersPage(BasePage):
         # Many orders may accumulate — make sure the target row is in viewport.
         view_btn = self._row_view_btn_for(number)
         view_btn.scroll_into_view_if_needed()
-        view_btn.click()
+        self._click_and_load(view_btn)
         detail = PageFactory.create(AdminOrderDetailPage, self.page)
         # Detail page has no static PATH (order id in URL); sync on its card.
         return detail.wait_until_loaded()

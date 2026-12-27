@@ -31,6 +31,11 @@ class TestAdminAuth:
             assert dashboard.get_product_count() >= 20, "Expected 20+ seeded products"
             assert dashboard.get_customer_count() >= 2, "Expected 2+ seeded customers"
 
+        with allure.step("The order counter and the order list agree"):
+            count = dashboard.get_order_count()
+            assert count >= 1, "Expected the seeded order"
+            assert len(dashboard.navbar.open_orders().get_visible_order_numbers()) == count
+
     @allure.story("Admin can sign out back to admin login")
     @allure.severity(allure.severity_level.CRITICAL)
     @pytest.mark.regression

@@ -16,6 +16,7 @@ fail, which this repo has been bitten by.
 """
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import allure
@@ -30,8 +31,12 @@ pytest.importorskip("pages.admin_login_page", reason=_EXAMPLE_LAYER)
 pytest.importorskip("pages.admin_dashboard_page", reason=_EXAMPLE_LAYER)
 
 from config.env_model import Environment
+from config.settings import Settings
 from pages.admin_dashboard_page import AdminDashboardPage
 from pages.admin_login_page import AdminLoginPage
+from pages.catalog_page import CatalogPage
+from pages.components.customer_navbar import CustomerNavbar
+from pages.login_page import LoginPage
 from workflows.auth_workflow import AuthWorkflow
 
 _BASE = "http://sut.example"
@@ -51,10 +56,10 @@ def _fake_page(url: str) -> MagicMock:
     return page
 
 
-def _env(*, admin: bool = True) -> Environment:
+def _env(*, admin: bool = True, app_url: str = _BASE) -> Environment:
     return Environment.from_dict(
         {
-            "APP_URL": _BASE,
+            "APP_URL": app_url,
             "APP_VERSION": "2.0",
             "USER_EMAIL": "customer@example.com",
             "USER_NAME": "Test Customer",
@@ -99,6 +104,18 @@ class TestAdminLoginIdempotency:
         page.goto.assert_called_once()
         assert page.goto.call_args.args[0] == f"{_BASE}/admin/login"
 
+    @allure.story("The same under an address with a path of its own")
+    @pytest.mark.regression
+    def test_already_on_dashboard_under_a_path(self, monkeypatch):
+        def _boom(*_a, **_k):
+            raise AssertionError("sign_in was called although the browser is on the dashboard")
+
+        monkeypatch.setattr(AdminLoginPage, "sign_in", _boom)
+
+        result = AuthWorkflow(_fake_page(f"{_BASE}/app/admin/")).login_as_admin(_env(app_url=f"{_BASE}/app"))
+
+        assert isinstance(result, AdminDashboardPage)
+
     @allure.story("Anywhere else -> the credentials are submitted as usual")
     @pytest.mark.parametrize(
         "landed_on",
@@ -113,7 +130,7 @@ class TestAdminLoginIdempotency:
         # The positive control, and it is load-bearing: without it a mutation
         # making the branch ALWAYS return the dashboard would satisfy every case
         # above while never signing anyone in.
-        submitted = object()
+        submitted = SimpleNamespace(is_page_loaded=lambda: True)
         calls: list[tuple[str, str]] = []
 
         def _record(self, email, password):
@@ -128,6 +145,30 @@ class TestAdminLoginIdempotency:
         assert calls == [(env.admin_email, env.admin_password)]
         assert result is submitted
 
+    @allure.story("A refused sign-in fails at once and quotes the page")
+    @pytest.mark.parametrize("flash", ["Invalid email or password.", None])
+    @pytest.mark.regression
+    def test_refused_sign_in_says_why(self, monkeypatch, flash):
+        # The page object returns the dashboard even after a refusal; handing it
+        # on would move the failure to the first click on a menu that is not there.
+        refused = SimpleNamespace(
+            is_page_loaded=lambda: False,
+            PATH="/admin/",
+            current_url=f"{_BASE}/admin/login",
+            flash=SimpleNamespace(
+                has_any=lambda: flash is not None, get_first_message_text=lambda: flash
+            ),
+        )
+        monkeypatch.setattr(AdminLoginPage, "sign_in", lambda *_a: refused)
+
+        with pytest.raises(RuntimeError) as failure:
+            AuthWorkflow(_fake_page(f"{_BASE}/admin/login")).login_as_admin(_env())
+
+        message = str(failure.value)
+        assert "admin@example.com" in message and f"{_BASE}/admin/login" in message
+        assert (flash or "no message") in message
+        assert "adminpw" not in message
+
     @allure.story("Missing admin credentials fail BEFORE any navigation")
     @pytest.mark.regression
     def test_missing_admin_credentials_fail_before_navigating(self):
@@ -140,3 +181,36 @@ class TestAdminLoginIdempotency:
             AuthWorkflow(page).login_as_admin(_env(admin=False))
 
         page.goto.assert_not_called()
+
+
+@allure.epic("Framework")
+@allure.feature("Customer sign-in with a session carried in from outside")
+class TestCarriedInSession:
+    @allure.story("Used when it is this customer's, dropped when it is not")
+    @pytest.mark.parametrize(
+        ("knobs", "signed_in_as", "form_used", "cookies_dropped"),
+        [
+            ({}, "Test Customer", True, False),  # an ordinary run never looks
+            ({"use_storage_state": True}, "Test Customer", False, False),
+            ({"use_browser_profile": True}, "Test Customer", False, False),
+            ({"use_storage_state": True}, "Somebody Else", True, True),
+            ({"use_storage_state": True}, None, True, True),
+        ],
+        ids=["switches off", "saved session", "browser profile", "other user", "expired"],
+    )
+    @pytest.mark.regression
+    def test_customer_sign_in(self, monkeypatch, knobs, signed_in_as, form_used, cookies_dropped):
+        submitted = SimpleNamespace(is_page_loaded=lambda: True)
+        monkeypatch.setattr("workflows.auth_workflow.get_settings", lambda: Settings(**knobs))
+        monkeypatch.setattr(CustomerNavbar, "is_signed_in", lambda _self: signed_in_as is not None)
+        monkeypatch.setattr(CustomerNavbar, "get_signed_in_username", lambda _self: signed_in_as)
+        monkeypatch.setattr(CatalogPage, "wait_until_loaded", lambda page: page)
+        monkeypatch.setattr(LoginPage, "wait_until_loaded", lambda page: page)
+        monkeypatch.setattr(LoginPage, "sign_in", lambda *_a: submitted)
+        page = _fake_page(f"{_BASE}/login")
+
+        result = AuthWorkflow(page).login_as_customer(_env())
+
+        assert (result is submitted) is form_used
+        assert isinstance(result, CatalogPage) is not form_used
+        assert page.context.clear_cookies.called is cookies_dropped

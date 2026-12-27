@@ -14,11 +14,14 @@ SUT smoke.
 """
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import allure
 import pytest
 
 import infrastructure.action_logging as al
 from config.settings import Settings, override_settings, reset_settings
+from utils.secret import Secret, hide_secrets, known_secrets, remember_secret
 
 
 @pytest.fixture
@@ -27,6 +30,16 @@ def personal_data_masked():
     override_settings(Settings(mask_personal_data=True))
     yield
     reset_settings()
+
+
+@pytest.fixture
+def no_known_secrets():
+    """Only the secrets of this test are known while it runs."""
+    before = set(known_secrets)
+    known_secrets.clear()
+    yield
+    known_secrets.clear()
+    known_secrets.update(before)
 
 
 class _FakeImpl:
@@ -99,6 +112,14 @@ class TestMasking:
     ])
     def test_mask_masks_sensitive_selectors(self, selector):
         assert al._mask(selector, "hunter2") == "*******"   # len('hunter2') == 7
+
+    @allure.story("Short words count only where a word starts or ends")
+    @pytest.mark.regression
+    def test_short_words_are_looked_for_as_words(self):
+        secret = ["#otp", "otpInput", "loginOtpCode", "smsotp", "totp", "otp_code", "ssn", "customerSsnField", "userPin", "pinCode",
+                  "PINCode", "userPINInput", "loginotpcode", "customerssnfield"]
+        ordinary = ["businessName", "className", "addressNumber", "hotPrice", "robotProfile", "footprint", "shippingMethod", "#pinned"]
+        assert [name for name in secret + ordinary if al._is_sensitive(name)] == secret
 
     @allure.story("_mask passes a non-sensitive value straight through")
     @pytest.mark.regression
@@ -255,7 +276,10 @@ class TestMasking:
         import ast
         import pathlib as _pathlib
 
-        src = (_pathlib.Path(al.__file__).resolve().parent.parent / module).read_text(encoding="utf-8")
+        path = _pathlib.Path(al.__file__).resolve().parent.parent / module
+        if not path.exists():
+            pytest.skip(f"{module} belongs to the ShopMock example, which is not here")
+        src = path.read_text(encoding="utf-8")
         fn = next(
             (n for n in ast.walk(ast.parse(src))
              if isinstance(n, ast.FunctionDef) and n.name == method),
@@ -282,6 +306,21 @@ class TestMasking:
     def test_secrets_masked_with_knob_off(self):
         loc = _FakeLocator("input[name='password']")
         assert al._mask_loc(loc, "hunter2") == "*******"
+
+    @allure.story("A PIN and a password field named in Polish or German are secrets too")
+    @pytest.mark.regression
+    @pytest.mark.parametrize("selector, secret", [
+        ("#pin", True), ("[name='user_pin']", True), ("#haslo", True), ("text=Hasło", True),
+        ("#Passwort", True), ("[autocomplete='one-time-code']", True),
+        (".spinner", False), ("#pinned", False), ("#coupon-code", False), ("#shipping", False),
+    ])
+    def test_secret_words(self, selector, secret):
+        assert (al._mask_loc(_FakeLocator(selector), "8642") == "****") is secret
+
+    @allure.story("A Secret stays masked in an f-string with a width")
+    @pytest.mark.regression
+    def test_secret_with_a_format_spec(self):
+        assert f"{Secret('hunter2'):>8}|{Secret('hunter2')}" == "    ****|****"
 
     @allure.story("Qualified 'card' token masks payment fields + summary")
     @pytest.mark.regression
@@ -370,7 +409,8 @@ class TestInstallGuard:
         # set_input_files must be in the _wrap set so an upload emits a trail line
         # The marker is stamped by _wrap.
         al.enable_action_logging()
-        for name in ("click", "fill", "type", "select_option", "set_input_files"):
+        for name in ("click", "fill", "type", "press_sequentially", "clear",
+                     "select_option", "set_input_files"):
             method = getattr(al.Locator, name)
             assert getattr(method, "_fw_action_logged", False), (
                 f"Locator.{name} is not action-logged — missing from the _wrap set (M18)"
@@ -754,6 +794,171 @@ class TestOutcomeLogging:
         # to it exactly as they do to the INFO line above it.
         assert "Pass123!" not in failed[0].getMessage()
         assert "********" in failed[0].getMessage()
+
+    @allure.story("A failed fill does not hand the secret on in its exception")
+    @pytest.mark.regression
+    @pytest.mark.parametrize("method", ["fill", "type", "press_sequentially"])
+    @pytest.mark.parametrize(
+        ("selector", "value", "hidden"),
+        [
+            ("input[name='password']", "Pass123!", True),
+            ("#unlabelled", Secret('pa"ss ż'), True),
+            ("#search", "mouse", False),
+        ],
+        ids=["secret field", "Secret value", "ordinary value"],
+    )
+    def test_failed_fill_hides_the_secret_in_the_exception(
+        self, method, selector, value, hidden,
+    ):
+        # Playwright repeats the typed value in its call log, and that text is
+        # what the console, both reports and every Allure step print.
+        al.enable_action_logging()
+        raw = str.__str__(value)
+
+        def refuse(*_args, **_kwargs):
+            raise RuntimeError(f'Locator.{method}: Timeout\n  - {method}("{raw}")')
+
+        loc = _FakeLocator(selector)
+        loc._sync = lambda result: result  # what a real Locator runs the call through
+        setattr(loc._impl_obj, method, refuse)
+
+        by_name = {"value" if method == "fill" else "text": value}
+        for args, kwargs in (((value,), {}), ((), by_name)):
+            with pytest.raises(RuntimeError) as failure:
+                getattr(al.Locator, method)(loc, *args, **kwargs)
+
+            assert (raw not in str(failure.value)) is hidden
+            assert (f'{method}("****")' in str(failure.value)) is hidden
+
+    @allure.story("A failed expect does not print the secret that is still in a field")
+    @pytest.mark.regression
+    @pytest.mark.parametrize(
+        ("typed", "on_the_page", "left"),
+        [
+            ("Pass123!", "Pass123!", '- textbox "Password": ****\n- text: Try again'),
+            ('a"b: c', '"a\\"b: c"', '- textbox "Password": "****"\n- text: Try again'),
+            ("a  b", "a b", " withheld"),  # collapsed, so it cannot be cut out
+        ],
+    )
+    def test_failed_expect_hides_a_typed_secret(self, no_known_secrets, typed, on_the_page, left):
+        password = _FakeLocator("input[name='password']")
+        password._sync = lambda result: result
+        password._impl_obj.fill = lambda *_a, **_k: None
+        al.Locator.fill(password, typed)
+
+        message = al._clean(
+            "Locator expected to be visible\nAria snapshot:\n"
+            f'- textbox "Password": {on_the_page}\n- text: Try again'
+        )
+        assert typed not in message and on_the_page not in message
+        assert message.startswith("Locator expected to be visible\nAria snapshot:")
+        assert message.endswith(left)
+
+    @allure.story("Only the secret itself is hidden, the longest one first")
+    @pytest.mark.regression
+    def test_secrets_are_hidden_where_they_stand_alone(self, no_known_secrets):
+        for secret in ("admin", "Pass1!", "Pass1!!", "1234", "123"):
+            remember_secret(secret)
+        assert hide_secrets(
+            "/admin/login is not /users/admin, admin-table, sub-admin or admin_1: "
+            'got Pass1!! and Pass1! as admin, PIN "1234", CVV "123" in 12345 ms'
+        ) == (
+            "/admin/login is not /users/admin, admin-table, sub-admin or admin_1: "
+            'got **** and **** as ****, PIN "****", CVV "123" in 12345 ms'
+        )
+
+    @allure.story("A secret right after an escape is hidden too")
+    @pytest.mark.regression
+    @pytest.mark.parametrize(("text", "left"), [
+        (r'{"m":"bad login\nhunter2"}', r'{"m":"bad login\n****"}'),
+        (r'{"m":"p\u003dhunter2 \u003Chunter2"}', r'{"m":"p\u003d**** \u003C****"}'),
+        (repr(["Password:\xa0hunter2"]), r"['Password:\xa0****']"),
+        ("/login?next=%2Fa%3Fp%3Dhunter2", "/login?next=%2Fa%3Fp%3D****"),
+        ("/login?next=%2fa%3fp%3dhunter2", "/login?next=%2fa%3fp%3d****"),
+        ("/login?next=%2Fhunter2&to=%2fhunter2", "/login?next=%2Fhunter2&to=%2fhunter2"),   # a part of an address
+    ])
+    def test_a_secret_after_an_escape(self, no_known_secrets, text, left):
+        Secret("hunter2")
+        assert hide_secrets(text) == left
+
+    @allure.story("Typing the word password does not take it out of later selectors")
+    @pytest.mark.regression
+    def test_the_word_itself_is_not_remembered(self, no_known_secrets):
+        field = _FakeLocator("input[name='password']")
+        al._remember_typed_secret(field, "Password")
+        al._remember_typed_secret(field, "hunter2")
+        assert known_secrets == {"hunter2"}
+
+    @allure.story("An address with a secret in it is logged without the secret")
+    @pytest.mark.regression
+    def test_the_address_opened_is_logged_without_the_secret(self, no_known_secrets, caplog):
+        al.enable_action_logging()
+        Secret("hunter2")
+        page = SimpleNamespace(_sync=lambda result: result, _impl_obj=SimpleNamespace(goto=lambda **_kwargs: None))
+        with caplog.at_level("INFO", logger=al.logger.name):
+            al.Page.goto(page, "http://qa:hunter2@shop.example/login?token=hunter2")
+        assert "Navigate to http://qa:****@shop.example/login?token=****" in caplog.text
+
+    @allure.story("A secret is hidden however the text around it writes it")
+    @pytest.mark.regression
+    @pytest.mark.parametrize("written", [
+        'Ta"j &<ż>%1',
+        "Ta&quot;j &amp;&lt;ż&gt;%1",       # an attribute in the page source
+        'Ta"j&nbsp;&amp;&lt;ż&gt;%1',       # its text
+        'Ta\\"j &<ż>%1', 'Ta\\"j &<\\u017c>%1',  # JSON
+        "Ta%22j%20%26%3C%C5%BC%3E%251", "Ta%22j+%26%3C%C5%BC%3E%251",  # a URL, a form
+    ])
+    def test_every_spelling_of_a_secret_is_hidden(self, no_known_secrets, written):
+        Secret('Ta"j\xa0&<ż>%1' if "&nbsp;" in written else 'Ta"j &<ż>%1')
+        assert hide_secrets(f'<input value="{written}">') == '<input value="****">'
+
+    @allure.story("With personal data masked, a failed expect does not quote the page at all")
+    @pytest.mark.regression
+    def test_masked_personal_data_drops_the_page_text(self, personal_data_masked):
+        text = "Locator expected to be visible\nAria snapshot:\n- text: John Doe"
+        assert al._clean(text) == "Locator expected to be visible\nAria snapshot: withheld"
+
+    @allure.story("A failed request does not print the session it was sent with")
+    @pytest.mark.regression
+    def test_failed_request_hides_the_session(self):
+        text = al._clean(
+            "APIRequestContext.fetch: connect ECONNREFUSED\n  - → GET http://sut/x\n"
+            "    - accept: */*\n    - Authorization: Bearer abc\n    - X-Api-Key: k1\n    - X-Auth-Token: t1\n    - cookie: session=xyz; a=b\n"
+            "  - ← 302 Found\n    - set-cookie: session=new; Path=/"
+        )
+
+        assert text.endswith(
+            "accept: */*\n    - Authorization: ****\n    - X-Api-Key: ****\n    - X-Auth-Token: ****\n    - cookie: ****\n"
+            "  - ← 302 Found\n    - set-cookie: ****"
+        )
+
+    @allure.story("Only a header has a dash before it: the message of an error stays")
+    @pytest.mark.regression
+    @pytest.mark.parametrize("text", [
+        "token: must not be empty", "csrf_token: The CSRF token is missing.", "token: str = answer()['x']",
+        "\n" * 20_000, ("-" * 80 + "\n") * 1_000,     # an earlier pattern needed minutes for these
+    ], ids=["message", "form error", "source line", "empty lines", "separators"])
+    def test_what_is_no_header_stays(self, text):
+        assert al._clean(text) == text
+
+    @allure.story("A Secret in a form or in the parameters arrives")
+    @pytest.mark.regression
+    @pytest.mark.parametrize(
+        ("part", "verb"),
+        [("params", "get"), ("params", "head")]
+        + [("form", verb) for verb in ("post", "put", "patch", "delete", "fetch")],
+    )
+    def test_a_secret_reaches_the_server(self, no_known_secrets, part, verb):
+        def receive(*_args, **kwargs):
+            # What Playwright does with them.
+            sent = {name: str(value) for name, value in kwargs[part].items()}
+            assert sent == {"password": "p&ss1", "page": "2"}
+            raise LookupError("received")
+
+        api = SimpleNamespace(_sync=lambda result: result, _impl_obj=SimpleNamespace(**{verb: receive}))
+        api._mapping = SimpleNamespace(to_impl=lambda value: value)
+        with pytest.raises(LookupError, match="received"):
+            getattr(al.APIRequestContext, verb)(api, "http://sut/x", **{part: {"password": Secret("p&ss1"), "page": 2}})
 
     @allure.story("The outcome line is ONE line, and the exception is re-raised unchanged")
     @pytest.mark.regression

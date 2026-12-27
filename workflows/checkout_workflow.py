@@ -7,11 +7,6 @@ import allure
 from playwright.sync_api import Page
 
 from config.settings import get_settings
-from core.page_factory import PageFactory
-# Module level, not lazy: the navigator idiom in ``pages/`` imports lazily to
-# break a genuine page-to-page cycle, but no such cycle exists here — ``pages/``
-# never imports ``workflows/``.
-from pages.checkout_shipping_page import CheckoutShippingPage
 from core.types import AppVersion
 from test_data.checkout_data import (
     DEFAULT_SHIPPING,
@@ -24,6 +19,7 @@ if TYPE_CHECKING:
     from pages.cart_page import CartPage
     from pages.checkout_delivery_page import DeliveryMethod
     from pages.order_confirmation_page import OrderConfirmationPage
+    from pages.versions.v2.cart_page import V2CartPage
 
 
 class CheckoutWorkflow:
@@ -69,24 +65,14 @@ class CheckoutWorkflow:
     @allure.step("Complete checkout (v2 — 4-step wizard)")
     def _complete_checkout_v2(
         self,
-        cart_page: "CartPage",
+        cart_page: "V2CartPage",
         *,
         shipping: ShippingAddress,
         card: MockCard,
         delivery_method: "DeliveryMethod",
     ) -> "OrderConfirmationPage":
         """Click checkout → land on shipping step → walk all 4 pages."""
-        # Server redirects /checkout → /checkout/shipping, so click the
-        # cart's checkout button and instantiate the right v2 POM
-        # ourselves (don't trust cart_page.click_checkout's return type).
-        cart_page.click_checkout_unsynced()
-        shipping_page = PageFactory.create(CheckoutShippingPage, self.page)
-        # Settle the /cart -> /checkout -> /checkout/shipping redirect chain
-        # before touching the next page.  PageFactory.create is a Python
-        # construction, not a Playwright action, so nothing auto-waits for it —
-        # and an empty cart redirects to /catalog instead, which this turns
-        # into a clear URL-wait failure rather than a confusing locator timeout.
-        self.page.wait_for_url(f"**{CheckoutShippingPage.PATH}")
+        shipping_page = cart_page.click_checkout()
 
         with allure.step("Step 1: shipping"):
             shipping_page.fill_shipping(shipping)

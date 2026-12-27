@@ -20,7 +20,10 @@ into failures, from four sides:
   comes are listed by name below;
 * no page syncs on ANOTHER page object's private element
   (``expect(detail._number)``): the destination's own ``wait_until_loaded()``
-  is the one place that knows its anchor.
+  is the one place that knows its anchor;
+* a click that loads a document goes through ``BasePage._click_and_load``: a
+  native ``.click()`` followed by a wait for a URL or for the page title is
+  reported.
 
 Browser-free: import + AST.  Every detector carries a self-test on hand-written
 code at the bottom, so a refactor cannot leave a check passing on nothing.
@@ -123,33 +126,63 @@ def _waited_destinations(call: ast.Call) -> set[str]:
     }
 
 
-def _bare_destination_returns(tree: ast.AST) -> list[tuple[int, str]]:
-    """``(line, "Class.method: return x")`` for a ``return x`` anywhere in a
-    method that waited for ``x.PATH`` — not only on the line after the wait."""
+def _is_factory_call(node: ast.AST | None, components: set[str]) -> bool:
+    """``PageFactory.create(SomePage, …)``; a component is not a destination."""
+    return (
+        isinstance(node, ast.Call) and ast.unparse(node.func) == "PageFactory.create"
+        and not (node.args and ast.unparse(node.args[0]) in components)
+    )
+
+
+def _bare_destination_returns(
+    tree: ast.AST, exceptions: frozenset[str] = _RETURNS_DESTINATION_ON_TIMEOUT,
+) -> list[tuple[int, str]]:
+    """``(line, "Class.method: return x")`` for every destination handed back
+    without ``wait_until_loaded()``: ``return PageFactory.create(…)``, and
+    ``return x`` where ``x`` came from the factory or the method waited for
+    ``x.PATH`` — anywhere in the method, not only on the next line."""
     hits = []
+    components = {
+        alias.asname or alias.name for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("pages.components")
+        for alias in node.names
+    }
     for cls in (n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)):
         for fn in (n for n in cls.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))):
             qualified = f"{cls.name}.{fn.name}"
-            waited = set().union(*(
+            destinations = set().union(*(
                 _waited_destinations(n) for n in ast.walk(fn) if isinstance(n, ast.Call)
             ))
-            if not waited:
-                continue
+            for node in ast.walk(fn):
+                if isinstance(node, (ast.Assign, ast.AnnAssign)) and _is_factory_call(node.value, components):
+                    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                    destinations |= {t.id for t in targets if isinstance(t, ast.Name)}
+            # ``x.wait_until_loaded()`` or ``x = x.wait_until_loaded()`` as a statement
+            # of its own: ``return x`` is fine then.
+            destinations -= {
+                node.value.func.value.id for node in ast.walk(fn)
+                if isinstance(node, (ast.Expr, ast.Assign)) and isinstance(node.value, ast.Call)
+                and isinstance(node.value.func, ast.Attribute)
+                and node.value.func.attr == "wait_until_loaded"
+                and isinstance(node.value.func.value, ast.Name)
+            }
             # The listed methods may return bare ONLY from the timeout handler;
             # their success path is held to the rule like every other method.
             excused = {
                 id(node)
                 for handler in ast.walk(fn) if isinstance(handler, ast.ExceptHandler)
                 for node in ast.walk(handler)
-            } if qualified in _RETURNS_DESTINATION_ON_TIMEOUT else set()
+            } if qualified in exceptions else set()
             for node in ast.walk(fn):
                 if (
                     isinstance(node, ast.Return)
                     and isinstance(node.value, ast.Name)
-                    and node.value.id in waited
+                    and node.value.id in destinations
                     and id(node) not in excused
                 ):
                     hits.append((node.lineno, f"{qualified}: return {node.value.id}"))
+                elif isinstance(node, ast.Return) and _is_factory_call(node.value, components):
+                    hits.append((node.lineno, f"{qualified}: return PageFactory.create(…)"))
     return hits
 
 
@@ -167,6 +200,41 @@ def _foreign_private_syncs(tree: ast.AST) -> list[tuple[int, str]]:
             and node.args[0].attr.startswith("_")
         ):
             hits.append((node.lineno, ast.unparse(node)))
+    return hits
+
+
+def _native_loading_clicks(tree: ast.AST) -> list[tuple[int, str]]:
+    """A native ``.click()`` whose NEXT wait is a URL or ``self._title``.
+
+    Both say that the click loaded a page.  A menu or a radio button is followed
+    by a wait on the element that changed, or by nothing, and is not reported.
+    Neither is a click with a wait of its own: inside ``with ….expect_popup()``
+    (or another ``expect_…``) or handed to ``_download_via``.
+    """
+    hits = []
+    waited_for = {
+        id(inner)
+        for outer in ast.walk(tree)
+        if (isinstance(outer, ast.With) and any(".expect_" in ast.unparse(i.context_expr) for i in outer.items))
+        or (isinstance(outer, ast.Call) and getattr(outer.func, "attr", None) == "_download_via")
+        for inner in ast.walk(outer)
+    }
+    for fn in (n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))):
+        calls = sorted(
+            (n for n in ast.walk(fn) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)),
+            key=lambda call: (call.end_lineno, call.end_col_offset),
+        )
+        click = None
+        for call in calls:
+            name = call.func.attr
+            if name in ("click", "_click_and_load"):
+                click = call if name == "click" and id(call) not in waited_for else None
+            elif click is not None and (
+                name == "wait_for_url"
+                or (name == "to_be_visible" and "self._title" in ast.unparse(call.func.value))
+            ):
+                hits.append((click.lineno, f"{fn.name}: {ast.unparse(click)}"))
+                click = None
     return hits
 
 
@@ -244,6 +312,17 @@ def test_navigation_actions_return_through_wait_until_loaded() -> None:
     )
 
 
+def test_clicks_that_load_a_page_wait_for_it() -> None:
+    offenders, _ = _scan_pages(_native_loading_clicks)
+    assert not offenders, (
+        "These clicks load a page, so use `self._click_and_load(<locator>)`.  A "
+        "native click() gives the server only the 5 s action limit, and the page "
+        "title was already visible before the click.  If the click loads no document "
+        "and leaves the address alone, keep click() and wait for the element that "
+        "changes instead:\n  " + "\n  ".join(offenders)
+    )
+
+
 def test_no_page_syncs_on_another_pages_private_element() -> None:
     offenders, _ = _scan_pages(_foreign_private_syncs)
     assert not offenders, (
@@ -277,6 +356,7 @@ def test_anchor_reader_on_hand_written_methods() -> None:
 
 def test_bare_return_detector_on_hand_written_methods() -> None:
     source = (
+        "from pages.components.customer_navbar import CustomerNavbar\n"
         "class P:\n"
         "    def next_line(self):\n"
         "        self.page.wait_for_url(f'**{cart.PATH}')\n"
@@ -294,6 +374,25 @@ def test_bare_return_detector_on_hand_written_methods() -> None:
         "    def correct(self):\n"
         "        self.page.wait_for_url(f'**{cart.PATH}')\n"
         "        return cart.wait_until_loaded()\n"
+        "    def straight_from_the_factory(self):\n"
+        "        self._link.click()\n"
+        "        return PageFactory.create(CartPage, self.page)\n"
+        "    def by_a_variable(self):\n"
+        "        cart = PageFactory.create(CartPage, self.page)\n"
+        "        return cart\n"
+        "    def annotated(self):\n"
+        "        cart: CartPage = PageFactory.create(CartPage, self.page)\n"
+        "        return cart\n"
+        "    def a_component(self):\n"
+        "        return PageFactory.create(CustomerNavbar, self.page)\n"
+        "    def waited_in_an_assignment(self):\n"
+        "        cart = PageFactory.create(CartPage, self.page)\n"
+        "        cart = cart.wait_until_loaded()\n"
+        "        return cart\n"
+        "    def waited_in_a_statement(self):\n"
+        "        cart = PageFactory.create(CartPage, self.page)\n"
+        "        cart.wait_until_loaded()\n"
+        "        return cart\n"
         "class LoginPage:\n"
         "    def sign_in(self):\n"
         "        try:\n"
@@ -309,9 +408,14 @@ def test_bare_return_detector_on_hand_written_methods() -> None:
         "            pass\n"
         "        return catalog\n"
     )
-    found = sorted(what for _, what in _bare_destination_returns(ast.parse(source)))
+    # Its own exception list, so the check survives an application whose pages
+    # (and entries in _RETURNS_DESTINATION_ON_TIMEOUT) have other names.
+    exceptions = frozenset({"LoginPage.sign_in", "RegisterPage.submit"})
+    found = sorted(what for _, what in _bare_destination_returns(ast.parse(source), exceptions))
     assert found == [
-        "P.further_down: return cart", "P.inside_try: return cart", "P.next_line: return cart",
+        "P.annotated: return cart", "P.by_a_variable: return cart",
+        "P.further_down: return cart", "P.inside_try: return cart",
+        "P.next_line: return cart", "P.straight_from_the_factory: return PageFactory.create(…)",
         "RegisterPage.submit: return catalog",
     ], found
 
@@ -324,3 +428,32 @@ def test_foreign_private_sync_detector_on_hand_written_methods() -> None:
         "    expect(detail.number).to_be_visible()\n"
     )
     assert [what for _, what in _foreign_private_syncs(ast.parse(source))] == ["expect(detail._number)"]
+
+
+def test_native_loading_click_detector_on_hand_written_methods() -> None:
+    source = (
+        "def to_cart(self):\n"
+        "    self._cart_link.click()\n"
+        "    cart = PageFactory.create(CartPage, self.page)\n"
+        "    self.page.wait_for_url(f'**{cart.PATH}')\n"
+        "def delete(self):\n"
+        "    self._delete.click()\n"
+        "    expect(self._title).to_be_visible()\n"
+        "def correct(self):\n"
+        "    self._click_and_load(self._delete)\n"
+        "    expect(self._title).to_be_visible()\n"
+        "def open_menu(self):\n"
+        "    self._toggle.click()\n"
+        "    expect(self._logout_button).to_be_visible()\n"
+        "def open_terms_in_a_new_tab(self):\n"
+        "    with self.page.expect_popup():\n"
+        "        self._terms_link.click()\n"
+        "    self.switch_to_window(-1)\n"
+        "    self.page.wait_for_url('**/terms')\n"
+        "def export(self):\n"
+        "    content = self._download_via(lambda: self._export.click())\n"
+        "    expect(self._title).to_be_visible()\n"
+    )
+    assert _native_loading_clicks(ast.parse(source)) == [
+        (2, "to_cart: self._cart_link.click()"), (6, "delete: self._delete.click()"),
+    ]

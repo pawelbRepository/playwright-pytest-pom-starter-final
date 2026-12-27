@@ -25,7 +25,10 @@ Browser-free: pure AST. Runs in every session.
 from __future__ import annotations
 
 import ast
+import inspect
 import pathlib
+
+from playwright.sync_api import FrameLocator, Locator, Page
 
 _REPO = pathlib.Path(__file__).resolve().parents[1]
 # ``utils`` and ``tests/e2e`` are in scope for the same reason the page layer
@@ -50,6 +53,16 @@ _ALLOW_MARKER = "allow-raw-timeout"
 _POSITIONAL_TIMEOUT_CALLS = frozenset({
     "_ms", "wait_for_timeout", "set_default_timeout", "set_default_navigation_timeout",
 })
+
+
+# Playwright methods want MILLISECONDS and the tiers are seconds, so
+# ``click(timeout=self._probe_timeout)`` waits 2 ms.  Methods of page objects take
+# seconds, hence the names.
+_TIERS = frozenset({"_probe_timeout", "_timeout", "_page_load_timeout"})
+_PLAYWRIGHT_WAITS = frozenset(
+    name for cls in (Page, Locator, FrameLocator) for name, method in vars(cls).items()
+    if not name.startswith("_") and callable(method) and "timeout" in inspect.signature(method).parameters
+)
 
 
 def _numeric_literal(node: ast.AST) -> int | float | None:
@@ -89,12 +102,19 @@ def _sites_in_source(src: str, rel: str) -> list[str]:
         # _ms(2.0) / wait_for_timeout(1000) — a literal as the duration argument.
         func = node.func
         name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+        if name == "sleep":
+            flag(node, "sleep() — wait for the element or the URL instead")
         if name in _POSITIONAL_TIMEOUT_CALLS and node.args:
             value = _numeric_literal(node.args[0])
             if value is not None:
                 flag(node.args[0], f"{name}({value}) — name a tier instead")
         # timeout=5000 / timeout_ms=5000 — a literal handed to a waiting call.
         for kw in node.keywords:
+            if (
+                kw.arg == "timeout" and getattr(kw.value, "attr", None) in _TIERS
+                and (name in _PLAYWRIGHT_WAITS or str(name).startswith(("to_", "not_to_")))
+            ):
+                flag(kw.value, f"{name}(timeout=<seconds>) — Playwright wants ms: self._ms(…)")
             value = _numeric_literal(kw.value) if _is_timeout_name(kw.arg) else None
             if value is not None:
                 # Flag the VALUE node, not the enclosing call: in the repo's
@@ -138,13 +158,18 @@ def test_the_detector_sees_every_spelling() -> None:
         "    page.click(timeout=self._ms(self._probe_timeout))\n"
         "    page.wait_for_timeout(self._ms(self._probe_timeout))\n"
         "    page.click(force=True)\n"
+        "    self._button.click(timeout=self._probe_timeout)\n"
+        "    self._field.press_sequentially('x', timeout=self._timeout)\n"
+        "    self.flash.wait_for_success(timeout=self._probe_timeout)\n"
+        "    time.sleep(self._probe_timeout)\n"
         "def g(self, timeout: float = 5.0, settle=0.5, other=3):\n"
         "    pass\n"
     )
     found = sorted(hit.split("  ", 1)[1].split(" —")[0] for hit in _sites_in_source(source, "x.py"))
     assert found == sorted([
         "timeout=5000", "_ms(2.0)", "wait_for_timeout(1000)", "set_default_timeout(5000)",
-        "timeout_ms=3000", "timeout=-1", "g(timeout=5.0)", "g(settle=0.5)",
+        "timeout_ms=3000", "timeout=-1", "g(timeout=5.0)", "g(settle=0.5)", "sleep()",
+        "click(timeout=<seconds>)", "press_sequentially(timeout=<seconds>)",
     ]), found
 
 

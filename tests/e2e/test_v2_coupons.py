@@ -9,6 +9,7 @@ import pytest
 from test_data.coupons import (
     COUPON_EXPIRED,
     COUPON_INVALID,
+    COUPON_PERCENT_OFF,
     COUPON_SAVE20,
     COUPON_WELCOME10,
     expected_discount,
@@ -84,8 +85,15 @@ class TestV2Coupons:
         cart = customer_with_one_item_in_cart
 
         with allure.step("Apply then remove"):
+            subtotal = cart.get_total_value()
             cart.apply_coupon(COUPON_SAVE20)
+            percent = COUPON_PERCENT_OFF[COUPON_SAVE20]
+            assert cart.flash.get_success_text() == CouponMessages.APPLIED.format(
+                code=COUPON_SAVE20, percent=percent,
+            )
             assert cart.has_coupon_applied()
+            assert cart.get_active_coupon_text() == f"{COUPON_SAVE20} — {percent}% off"
+            assert cart.get_discount_value() == expected_discount(subtotal, COUPON_SAVE20)
             cart.remove_coupon()
             assert not cart.has_coupon_applied()
             assert cart.get_discount_value() == Decimal("0.00")

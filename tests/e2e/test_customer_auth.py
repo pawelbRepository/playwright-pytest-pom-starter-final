@@ -80,6 +80,13 @@ class TestCustomerAuth:
             assert catalog.flash.has_success(), "Expected a welcome flash after registration"
             assert RegisterMessages.WELCOME in catalog.flash.get_success_text()
 
+        with allure.step("Sign out and back in with the password that was typed"):
+            AuthWorkflow(page).logout(catalog)
+            catalog = AuthWorkflow(page).login_with_credentials(
+                env, new_user.email, _TEST_REGISTER_PASSWORD,
+            )
+            assert catalog.navbar.get_signed_in_username() == new_user.full_name
+
     @allure.story("Duplicate email is rejected with danger flash")
     @allure.severity(allure.severity_level.NORMAL)
     @pytest.mark.regression
@@ -105,6 +112,23 @@ class TestCustomerAuth:
             assert register.is_page_loaded(), "Should still be on /register"
             assert register.flash.has_danger(), "Expected a danger flash"
             assert RegisterMessages.ACCOUNT_EXISTS in register.flash.get_danger_text()
+
+    @allure.story("Two different passwords create no account")
+    @allure.severity(allure.severity_level.NORMAL)
+    @pytest.mark.regression
+    @pytest.mark.parallel_safe
+    def test_register_rejects_different_passwords(self, page, env):
+        email = unique_email("mismatch")
+        register = AuthWorkflow(page).open_register(env)
+        register.fill(
+            first_name="Two", last_name="Passwords", email=email,
+            password=_TEST_REGISTER_PASSWORD, confirm_password="Different1!",
+        ).submit_expecting_failure()
+
+        with allure.step("Nobody can sign in with that address"):
+            login = AuthWorkflow(page).open_customer_login(env)
+            login.sign_in_expecting_failure(email, _TEST_REGISTER_PASSWORD)
+            assert AuthMessages.INVALID_CREDENTIALS in login.flash.get_danger_text()
 
     @allure.story("Wrong password is rejected with danger flash")
     @allure.severity(allure.severity_level.CRITICAL)

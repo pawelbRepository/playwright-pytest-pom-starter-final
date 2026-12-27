@@ -30,15 +30,24 @@ _REPO = pathlib.Path(__file__).resolve().parents[1]
 _CASES_DIR = _REPO / "test-cases"
 _E2E_DIR = _REPO / "tests" / "e2e"
 
+# Another project changes these four, and nothing else in this file.
+_PREFIX = "SM"                      # of the ids: SM-US-NN, SM-TC-NNN
+_VERSIONS = ("v1", "v2")            # what **Version:** may name, in this order
+_VERSION_MARKERS = {"v1_only": {"v1"}, "v2": {"v2"}}    # where a test with the marker runs
+_SUITES = {"smoke", "regression"}
+
 _HEADER_KEYS = ("Story", "Automated by", "Version", "Suite", "Priority", "Mutates")
 _ALLOWED = {
-    "Version": {"v1", "v2", "v1, v2"},
-    "Suite": {"smoke", "regression"},
+    "Suite": _SUITES,
     "Priority": {"Critical", "High", "Medium", "Low"},
     "Mutates": {"destructive", "parallel_safe", "read-only"},
 }
-_TITLE_RE = re.compile(r"^# (SM-TC-\d{3}) - [^-]+? - \S.*$")
-_STORY_RE = re.compile(r"^\[(SM-US-\d{2})\]\((stories/SM-US-\d{2}-[a-z0-9-]+\.md)\) — (AC\d+(?:, AC\d+)*)$")
+_TITLE_RE = re.compile(rf"^# ({_PREFIX}-TC-\d{{3}}) - \S.*? - \S.*$")
+# The story file, or the item in a tracker when the story lives there.
+_STORY_RE = re.compile(
+    rf"^\[(?:({_PREFIX}-US-\d{{2}})\]\((stories/\1-[a-z0-9-]+\.md)|([^\]]+)\]\(https?://\S+)\)"
+    r" — (AC\d+(?:, AC\d+)*)$"
+)
 _NODE_RE = re.compile(r"^`(tests/e2e/[\w/]+\.py)::(\w+)::(test_\w+)`$")
 _NOT_AUTOMATED = "not automated — "
 _TABLE_HEADER = "| Step | Action | Expected Result |"
@@ -50,7 +59,7 @@ def _parse_case(text: str) -> tuple[str, dict[str, str], list[list[str]]]:
     lines = text.splitlines()
     title = _TITLE_RE.match(lines[0]) if lines else None
     if not title:
-        raise ValueError(f"title {lines[0] if lines else '<empty>'!r} is not '# SM-TC-NNN - Feature - Aspect'")
+        raise ValueError(f"title {lines[0] if lines else '<empty>'!r} is not '# {_PREFIX}-TC-NNN - Feature - Aspect'")
     fields: dict[str, str] = {}
     expected_line = 2
     for key in _HEADER_KEYS:
@@ -64,6 +73,9 @@ def _parse_case(text: str) -> tuple[str, dict[str, str], list[list[str]]]:
     for key, allowed in _ALLOWED.items():
         if fields[key] not in allowed:
             raise ValueError(f"{key} {fields[key]!r} is not one of {sorted(allowed)}")
+    named = fields["Version"].split(", ")
+    if named != [version for version in _VERSIONS if version in named]:
+        raise ValueError(f"Version {fields['Version']!r} is not one or more of {', '.join(_VERSIONS)}, in this order")
     table = lines[expected_line:]
     if table[:2] != [_TABLE_HEADER, "|------|--------|-----------------|"]:
         raise ValueError(f"the steps table must start right after the header with {_TABLE_HEADER!r}")
@@ -77,6 +89,9 @@ def _parse_case(text: str) -> tuple[str, dict[str, str], list[list[str]]]:
         raise ValueError("steps must be numbered 1, 2, 3, … without gaps")
     if len(rows) < 2 or not rows[0][1].startswith("**Preconditions:**") or rows[0][2]:
         raise ValueError("step 1 must be the preconditions, with an empty Expected Result")
+    for number, action, expected in rows[1:]:
+        if not (action and expected):
+            raise ValueError(f"step {number} needs an action and an expected result")
     for row in rows:
         stray = set(re.findall(r"<(?!br>)[^>]*>", row[1] + row[2]))
         if stray:
@@ -86,12 +101,16 @@ def _parse_case(text: str) -> tuple[str, dict[str, str], list[list[str]]]:
     return title.group(1), fields, rows
 
 
+def _case_files() -> list[pathlib.Path]:
+    return sorted(_CASES_DIR.glob(f"{_PREFIX}-TC-*.md"))
+
+
 def _cases() -> dict[str, tuple[pathlib.Path, dict[str, str]]]:
     cases: dict[str, tuple[pathlib.Path, dict[str, str]]] = {}
-    for path in sorted(_CASES_DIR.glob("SM-TC-*.md")):
+    for path in _case_files():
         case_id, fields, _rows = _parse_case(path.read_text(encoding="utf-8"))
         cases[case_id] = (path, fields)
-    assert cases, f"found no SM-TC-*.md under {_CASES_DIR} — every check below would pass vacuously"
+    assert cases, f"found no {_PREFIX}-TC-*.md under {_CASES_DIR} — every check below would pass vacuously"
     return cases
 
 
@@ -117,14 +136,20 @@ def _testcase_ids(dec: ast.expr) -> list[str]:
     return []
 
 
+def _pytestmark(body: list[ast.stmt]) -> set[str]:
+    """The markers of a ``pytestmark = ...`` in a module or a class."""
+    return {
+        mark for node in body
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "pytestmark" for t in node.targets)
+        for item in (node.value.elts if isinstance(node.value, (ast.List, ast.Tuple)) else [node.value])
+        if (mark := _mark_name(item))
+    }
+
+
 def _tests_in(source: str, rel: str) -> dict[str, tuple[set[str], list[str]]]:
     """``{"file::Class::test": (effective markers, @allure.testcase ids)}``."""
     tree = ast.parse(source)
-    module_marks: set[str] = set()
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "pytestmark" for t in node.targets):
-            items = node.value.elts if isinstance(node.value, (ast.List, ast.Tuple)) else [node.value]
-            module_marks |= {m for m in map(_mark_name, items) if m}
+    module_marks = _pytestmark(tree.body)
     found: dict[str, tuple[set[str], list[str]]] = {}
     # Module-level tests too: an ``@allure.testcase`` on one must not slip past
     # the cross-check.  Their ``file::test`` id cannot match a case's
@@ -133,7 +158,7 @@ def _tests_in(source: str, rel: str) -> dict[str, tuple[set[str], list[str]]]:
         marks = module_marks | {m for m in map(_mark_name, fn.decorator_list) if m}
         found[f"{rel}::{fn.name}"] = (marks, [i for d in fn.decorator_list for i in _testcase_ids(d)])
     for cls in (n for n in tree.body if isinstance(n, ast.ClassDef)):
-        class_marks = {m for m in map(_mark_name, cls.decorator_list) if m}
+        class_marks = _pytestmark(cls.body) | {m for m in map(_mark_name, cls.decorator_list) if m}
         for fn in (n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name.startswith("test_")):
             marks = module_marks | class_marks | {m for m in map(_mark_name, fn.decorator_list) if m}
             ids = [i for d in fn.decorator_list for i in _testcase_ids(d)]
@@ -150,9 +175,8 @@ def _e2e_tests() -> dict[str, tuple[set[str], list[str]]]:
 
 
 def _version_of(marks: set[str]) -> str:
-    if "v2" in marks:
-        return "v2"
-    return "v1" if "v1_only" in marks else "v1, v2"
+    limits = [runs_on for marker, runs_on in _VERSION_MARKERS.items() if marker in marks]
+    return ", ".join(v for v in _VERSIONS if all(v in runs_on for runs_on in limits))
 
 
 def _mutates_of(marks: set[str]) -> str:
@@ -162,9 +186,22 @@ def _mutates_of(marks: set[str]) -> str:
 
 
 # ── the guards ───────────────────────────────────────────────────────────────
+def test_every_file_is_a_case_or_a_story() -> None:
+    """Every other check reads only the cases it recognises by name."""
+    strangers = [
+        path.relative_to(_CASES_DIR).as_posix()
+        for path in sorted(_CASES_DIR.rglob("*.md"))
+        if path.name != "README.md" and path not in _case_files() and _CASES_DIR / "stories" not in path.parents
+    ]
+    assert not strangers, (
+        f"No check reads these files. A case is test-cases/{_PREFIX}-TC-NNN.md (_PREFIX in this "
+        "file), a story goes to test-cases/stories/:\n  " + "\n  ".join(strangers)
+    )
+
+
 def test_every_case_header_has_the_house_shape() -> None:
     problems = []
-    for path in sorted(_CASES_DIR.glob("SM-TC-*.md")):
+    for path in _case_files():
         try:
             case_id, _fields, _rows = _parse_case(path.read_text(encoding="utf-8"))
         except ValueError as exc:
@@ -180,14 +217,16 @@ def test_every_story_line_names_criteria_its_story_has() -> None:
     for case_id, (path, fields) in _cases().items():
         match = _STORY_RE.match(fields["Story"])
         if not match:
-            problems.append(f"{case_id}: Story {fields['Story']!r} is not '[SM-US-NN](stories/…md) — AC1, AC3'")
+            problems.append(f"{case_id}: Story {fields['Story']!r} is not '[{_PREFIX}-US-NN](stories/{_PREFIX}-US-NN-…md) — AC1, AC3' or a link to a tracker, then the criteria")
             continue
+        if not match.group(2):
+            continue    # the criteria are in the tracker
         story = _CASES_DIR / match.group(2)
         if not story.is_file():
             problems.append(f"{case_id}: {match.group(2)} does not exist")
             continue
         criteria = set(re.findall(r"\*\*(AC\d+)\*\*", story.read_text(encoding="utf-8")))
-        missing = set(match.group(3).split(", ")) - criteria
+        missing = set(match.group(4).split(", ")) - criteria
         if missing:
             problems.append(f"{case_id}: {story.name} has no {sorted(missing)}")
     assert not problems, "\n  ".join(["Story lines that point at nothing:", *problems])
@@ -245,7 +284,7 @@ def test_the_readme_index_lists_every_case_as_it_is() -> None:
     index = {
         m.group(1): (m.group(2), m.group(3), m.group(4))
         for m in re.finditer(
-            r"^\| \[(SM-TC-\d{3})\]\(SM-TC-\d{3}\.md\) \| (.+?) \| (SM-US-\d{2}) \| (yes|no) \|$",
+            rf"^\| \[({_PREFIX}-TC-\d{{3}})\]\(\1\.md\) \| (.+?) \| (.+?) \| (yes|no) \|$",
             (_CASES_DIR / "README.md").read_text(encoding="utf-8"),
             re.M,
         )
@@ -256,7 +295,7 @@ def test_the_readme_index_lists_every_case_as_it_is() -> None:
         story = _STORY_RE.match(fields["Story"])
         expected = (
             title,
-            story.group(1) if story else fields["Story"],
+            (story.group(1) or story.group(3)) if story else fields["Story"],
             "no" if fields["Automated by"].startswith(_NOT_AUTOMATED) else "yes",
         )
         if index.pop(case_id, None) != expected:
@@ -270,8 +309,9 @@ def test_the_report_links_a_case_id_to_its_file() -> None:
     folder's file name; a pattern from the command line wins; no plugin, no-op."""
     option = SimpleNamespace(allure_link_pattern=[])
     conftest._add_test_case_link_pattern(option)
-    url = dict(option.allure_link_pattern)["tms"].format("SM-TC-001")
-    assert url.endswith("/test-cases/SM-TC-001.md") and (_CASES_DIR / "SM-TC-001.md").is_file()
+    case = _case_files()[0]
+    url = dict(option.allure_link_pattern)["tms"].format(case.stem)
+    assert url.endswith(f"/{_CASES_DIR.name}/{case.name}")
 
     own = SimpleNamespace(allure_link_pattern=[["tms", "https://tracker/{}"]])
     conftest._add_test_case_link_pattern(own)
@@ -281,15 +321,15 @@ def test_the_report_links_a_case_id_to_its_file() -> None:
 
 
 # ── the readers, on hand-written input ───────────────────────────────────────
-_GOOD_CASE = """# SM-TC-999 - Coupons - Deactivated Code
+_GOOD_CASE = f"""# {_PREFIX}-TC-999 - Coupons - Deactivated Code
 
-**Story:** [SM-US-02](stories/SM-US-02-cart-coupons.md) — AC4
+**Story:** [{_PREFIX}-US-02](stories/{_PREFIX}-US-02-cart-coupons.md) — AC4
 
 **Automated by:** not automated — no test yet
 
-**Version:** v2
+**Version:** {_VERSIONS[0]}
 
-**Suite:** regression
+**Suite:** {min(_SUITES)}
 
 **Priority:** Medium
 
@@ -304,10 +344,14 @@ _GOOD_CASE = """# SM-TC-999 - Coupons - Deactivated Code
 
 def test_the_case_reader_on_hand_written_cases() -> None:
     case_id, fields, rows = _parse_case(_GOOD_CASE)
-    assert (case_id, fields["Mutates"], len(rows)) == ("SM-TC-999", "destructive", 2)
+    assert (case_id, fields["Mutates"], len(rows)) == (f"{_PREFIX}-TC-999", "destructive", 2)
+    _parse_case(_GOOD_CASE.replace("Coupons - ", "Sign-In - "))
     broken = {
         "a missing blank line": _GOOD_CASE.replace("AC4\n\n", "AC4\n"),
-        "an unknown Suite": _GOOD_CASE.replace("**Suite:** regression", "**Suite:** nightly"),
+        "an unknown Version": _GOOD_CASE.replace(f"**Version:** {_VERSIONS[0]}", "**Version:** v0"),
+        "a Version named twice": _GOOD_CASE.replace(_VERSIONS[0], f"{_VERSIONS[0]}, {_VERSIONS[0]}"),
+        "a step without an expected result": _GOOD_CASE.replace("The message \"Coupon 'X' is no longer valid.\" is displayed.", ""),
+        "an unknown Suite": _GOOD_CASE.replace(f"**Suite:** {min(_SUITES)}", "**Suite:** no-such-suite"),
         "a bold message": _GOOD_CASE.replace('"Coupon \'X\' is no longer valid."', "**No longer valid.**"),
         "a placeholder": _GOOD_CASE.replace("Click **Apply**.", "Enter <code> and click **Apply**."),
         "a gap in the steps": _GOOD_CASE.replace("| 2 | Click", "| 3 | Click"),
@@ -319,6 +363,23 @@ def test_the_case_reader_on_hand_written_cases() -> None:
         except ValueError:
             continue
         raise AssertionError(f"the case reader accepted {shape}")
+
+
+def test_a_story_line_links_a_file_or_a_tracker() -> None:
+    good = {
+        f"[{_PREFIX}-US-02](stories/{_PREFIX}-US-02-cart.md) — AC4": (f"{_PREFIX}-US-02", None),
+        "[SHOP-17](https://jira.example.com/browse/SHOP-17) — AC1, AC3": (None, "SHOP-17"),
+    }
+    for line, ids in good.items():
+        match = _STORY_RE.match(line)
+        assert match and (match.group(1), match.group(3)) == ids, line
+    for line in (
+        "SHOP-17 — AC1",
+        "[SHOP-17](https://jira.example.com/browse/SHOP-17)",
+        f"[{_PREFIX}-US-02](stories/{_PREFIX}-US-03-wishlist.md) — AC4",
+        "[SHOP-17](stories/shop-17.md) — AC4",
+    ):
+        assert not _STORY_RE.match(line), line
 
 
 def test_the_test_reader_on_hand_written_source() -> None:
@@ -335,12 +396,18 @@ def test_the_test_reader_on_hand_written_source() -> None:
         "def test_c(): ...\n"
         "@allure.testcase(url='SM-TC-003', name='by keyword')\n"
         "def test_d(): ...\n"
+        "class TestY:\n"
+        "    pytestmark = pytest.mark.read_only\n"
+        "    def test_e(self): ...\n"
     )
     found = _tests_in(source, "tests/e2e/test_x.py")
     marks, ids = found["tests/e2e/test_x.py::TestX::test_a"]
     assert (marks, ids) == ({"regression", "v2", "destructive"}, ["SM-TC-001"])
     assert found["tests/e2e/test_x.py::TestX::test_b"] == ({"regression", "v2"}, [])
+    assert found["tests/e2e/test_x.py::TestY::test_e"] == ({"regression", "read_only"}, [])
     assert found["tests/e2e/test_x.py::test_c"] == ({"regression"}, ["SM-TC-002"])
     assert found["tests/e2e/test_x.py::test_d"] == ({"regression"}, ["SM-TC-003"])
-    assert (_version_of(marks), _mutates_of(marks)) == ("v2", "destructive")
-    assert (_version_of(set()), _mutates_of({"parallel_safe"})) == ("v1, v2", "parallel_safe")
+    assert _mutates_of(marks) == "destructive"
+    assert (_version_of(set()), _mutates_of({"parallel_safe"})) == (", ".join(_VERSIONS), "parallel_safe")
+    for marker, runs_on in _VERSION_MARKERS.items():
+        assert set(_version_of({marker, "smoke"}).split(", ")) == runs_on

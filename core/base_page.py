@@ -13,7 +13,8 @@ what is genuinely cross-cutting:
 * **Action-log naming** — every ``@property`` returning a ``Locator`` is
   auto-tagged with its variable name (see ``_tag_locator_properties``), so the
   action / locate trail prints ``[element name]`` with no per-page work.
-* **Page-level native helpers** — dialog handling, multi-tab management, and
+* **Page-level native helpers** — a click that loads a document
+  (``_click_and_load``), dialog handling, multi-tab management, and
   reading a file the SUT hands over (``_download_via`` / ``keep_downloaded_*``).
 
 Timeouts are expressed in **seconds** at the public boundary and converted to
@@ -32,7 +33,7 @@ import warnings
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Self, TypeVar
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 import allure
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
@@ -42,7 +43,7 @@ from config.settings import get_settings
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from playwright.sync_api import Page
+    from playwright.sync_api import Locator, Page
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
@@ -66,13 +67,27 @@ _READ_BLOB_AS_BASE64 = """async (url) => {
 
 
 class NavigationHTTPError(RuntimeError):
-    """``open()`` reached the SUT but the route answered 4xx/5xx.
+    """``open()`` reached the SUT but the route answered 4xx/5xx, or a click
+    loaded a page that answered 5xx.
 
     A dedicated subclass so callers can tell an ENVIRONMENT failure (SUT down,
     route removed) from the plain ``RuntimeError`` the framework reserves for
     programmer-contract violations.  Subclasses ``RuntimeError``, so any existing
     broad handler still catches it.
     """
+
+
+def page_address(url: str, path: str) -> str:
+    """What names a page in *url*: its path, and its ``#/route`` when *path* (a ``PATH``) has one.
+
+    Parameters, percent-encoding and a trailing slash do not count; the root
+    stays ``/``.  Compare two addresses only when BOTH went through this.
+    """
+    parts = urlparse(url)
+    address = unquote(parts.path).rstrip("/") or "/"
+    if "#" in path:
+        address += "#" + unquote(parts.fragment).split("?")[0].rstrip("/")
+    return address
 
 
 def _tag_locator_properties(cls) -> None:
@@ -329,27 +344,11 @@ class BasePage:
         """
         self.navigate_to(base_url)
 
-        def _norm(path: str) -> str:
-            """Trailing-slash-insensitive path, with the root surviving as ``/``.
-
-            Both sides MUST go through this.  Normalising only ``PATH`` left a
-            root-mounted page (``PATH = "/"``) permanently unable to land:
-            ``expected`` became ``"/"`` while the observed side was
-            ``"/".rstrip("/")`` — the empty string — so the predicate was False
-            for the one URL that was actually correct, and the run died on the
-            probe-tier timeout.  The error message then compared a normalised
-            ``expected`` against a RAW ``got`` and read
-            ``landed on '/', expected '/'``, which sends the reader looking for
-            a redirect bug that does not exist.  No page in this repo mounts at
-            the root, so nothing here exercised it — an adopter whose SUT has a
-            landing page would have hit it on day one.
-            """
-            return path.rstrip("/") or "/"
-
-        expected = _norm(self.PATH)
+        # Both sides carry the path of APP_URL (``https://host/app``), if it has one.
+        expected = page_address(f"{base_url.rstrip('/')}{self.PATH}", self.PATH)
 
         def _landed(url: str) -> bool:
-            return _norm(urlparse(url).path) == expected
+            return page_address(url, self.PATH) == expected
 
         # The action log renders a wait_for_url PREDICATE by its __name__ (a raw
         # function repr would print a memory address and nothing else useful), so
@@ -363,6 +362,7 @@ class BasePage:
         try:
             self._page.wait_for_url(
                 _landed,
+                wait_until="commit",    # only the address: a slow script is no wrong landing
                 timeout=self._ms(timeout if timeout is not None else self._probe_timeout),
             )
         except PlaywrightTimeoutError as exc:
@@ -372,7 +372,7 @@ class BasePage:
             # because ``got`` is read from a dead page — sending the reader
             # hunting a redirect bug that does not exist.  Anything that is not
             # a landing timeout now propagates with its own type intact.
-            got = _norm(urlparse(self._page.url).path)
+            got = page_address(self._page.url, self.PATH)
             raise RuntimeError(
                 f"Navigation landed on {got!r}, expected {expected!r} "
                 f"(opened {base_url.rstrip('/')}{self.PATH})."
@@ -408,6 +408,56 @@ class BasePage:
             f"a page-unique element and return self, e.g. "
             f"``expect(self._title).to_be_visible(); return self``."
         )
+
+    def _click_and_load(self, locator: "Locator") -> None:
+        """Click *locator* and wait until the document it loads is complete.
+
+        Use it for every click that follows a link or submits a form, also one
+        that comes back to the same URL (delete a row, save, filter).  A plain
+        ``click()`` is not enough there:
+
+        * it returns when the new document STARTS to arrive, so the next read can
+          meet a half-drawn page and report a row that is still coming as absent;
+        * it waits for the server's answer inside the ACTION tier (5 s), so a
+          slower page fails as ``Locator.click: Timeout 5000ms`` although the
+          click itself worked.
+
+        Here the click keeps the action tier and the document gets the navigation
+        tier (``FW_PAGE_LOAD_TIMEOUT``).  ``domcontentloaded`` as in :meth:`open`:
+        the whole server-rendered page is there, and a slow image does not count.
+
+        A click that changes the page WITHOUT loading a document (a menu, a radio
+        button, an app that updates itself with ``fetch``) stays a native
+        ``locator.click()`` followed by an ``expect`` on the element that changes.
+        A link of a client-side router (the address changes, no document loads)
+        may use this helper.  A link that opens a new tab needs
+        ``page.expect_popup()``, a download :meth:`_download_via`.
+        """
+        clicked = False
+        try:
+            with self._page.expect_navigation(wait_until="domcontentloaded") as navigation:
+                # The option only turns off the click's own, action-tier wait for
+                # the navigation: the line above waits for it instead.
+                locator.click(no_wait_after=True)
+                clicked = True
+        except PlaywrightTimeoutError as exc:
+            if clicked:
+                exc.add_note(
+                    "The click worked, but no new document finished loading.  "
+                    "Either the server is slow, or the browser refused to send the "
+                    "form (a required field is empty, a value is outside its "
+                    "min / max), or a confirm dialog was dismissed, or this click "
+                    "loads no document at all — then use locator.click() and wait "
+                    "for the element that changes."
+                )
+            raise
+        # Only 5xx: a test of a refusal may well click its way to a 403 or 404.
+        response = navigation.value
+        if response is not None and response.status >= 500:
+            raise NavigationHTTPError(
+                f"The click loaded {response.url}, which returned HTTP "
+                f"{response.status}: the application failed, not the element."
+            )
 
     @allure.step("Refresh page")
     def refresh(self) -> None:
@@ -501,6 +551,10 @@ class BasePage:
     def _download_via(self, trigger: "Callable[[], object]") -> tuple[str, bytes]:
         """Run *trigger* (the click that starts a download) and return the file
         as ``(suggested_filename, content)``.
+
+        Click with ``no_wait_after=True``: a plain click waits for the server's answer
+        inside the action tier (5 s), so a slow export fails as a click timeout.  An export
+        the server answers with an error page fails here, waiting for the ``download``.
 
         ``FW_ACCEPT_DOWNLOADS`` is off by default (see ``Settings``), so the
         browser cancels the download; the ``download`` event still fires and
@@ -631,9 +685,13 @@ class BasePage:
         """Close the current page and switch to *switch_to* index.
 
         ``switch_to`` indexes the windows REMAINING after the close (you cannot
-        switch to the page you just closed).  Typical after a link opens a tab::
+        switch to the page you just closed).  For a tab opened by a link a page
+        object of its own is simpler (README, *Dialogs & multi-tab*).  With one
+        object for both tabs (``expect_popup`` waits until the tab exists; without
+        it ``-1`` is still the old one)::
 
-            self._some_link.click()
+            with self.page.expect_popup(timeout=self._ms(self._page_load_timeout)):
+                self._some_link.click()
             self.switch_to_window(-1)               # new tab
             # ... interact ...
             self.close_current_window_and_switch()  # back to main

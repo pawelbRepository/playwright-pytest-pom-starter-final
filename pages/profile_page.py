@@ -81,7 +81,7 @@ class ProfilePage(BasePage):
     @allure.step("Click Save (profile)")
     def click_save(self) -> "ProfilePage":
         """Submit the profile form; server redirects back to /account/profile."""
-        self._save_button.click()
+        self._click_and_load(self._save_button)
         # Server returns 302 → GET /account/profile with the updated form.
         expect(self._title).to_be_visible()
         return self

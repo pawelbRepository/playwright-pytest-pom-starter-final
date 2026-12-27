@@ -5,7 +5,6 @@ Stop with Ctrl+C — child processes are terminated cleanly.
 """
 from __future__ import annotations
 
-import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -25,7 +24,7 @@ def main() -> int:
     finally:
         for p in procs:
             if p.poll() is None:
-                p.send_signal(signal.SIGINT)
+                p.terminate()  # SIGINT cannot be sent to a process on Windows
         for p in procs:
             try:
                 p.wait(timeout=5)

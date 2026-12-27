@@ -91,7 +91,7 @@ class CheckoutShippingPage(BasePage):
         """
         from pages.checkout_delivery_page import CheckoutDeliveryPage
 
-        self._submit_button.click()
+        self._click_and_load(self._submit_button)
         delivery = PageFactory.create(CheckoutDeliveryPage, self.page)
-        self.page.wait_for_url(f"**{delivery.PATH}")
+        self.page.wait_for_url(f"**{delivery.PATH}", wait_until="domcontentloaded")
         return delivery.wait_until_loaded()

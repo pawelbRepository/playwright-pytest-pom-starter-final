@@ -81,7 +81,7 @@ class CheckoutDeliveryPage(BasePage):
         """Submit delivery form → sync on payment step before returning."""
         from pages.checkout_payment_page import CheckoutPaymentPage
 
-        self._submit_button.click()
+        self._click_and_load(self._submit_button)
         payment = PageFactory.create(CheckoutPaymentPage, self.page)
-        self.page.wait_for_url(f"**{payment.PATH}")
+        self.page.wait_for_url(f"**{payment.PATH}", wait_until="domcontentloaded")
         return payment.wait_until_loaded()

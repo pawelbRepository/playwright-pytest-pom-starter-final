@@ -91,7 +91,7 @@ class AdminCategoriesPage(BasePage):
     def click_new(self) -> "AdminCategoryFormPage":
         from pages.admin_category_form_page import AdminCategoryFormPage
 
-        self._new_button.click()
+        self._click_and_load(self._new_button)
         form = PageFactory.create(AdminCategoryFormPage, self.page)
         # Form has no static PATH (new/edit share a template); sync on its
         # slug field via web-first expect instead of wait_for_url.
@@ -103,29 +103,18 @@ class AdminCategoriesPage(BasePage):
 
         edit_btn = self._row_for_slug(slug).locator(self._row_edit_button_css)
         edit_btn.scroll_into_view_if_needed()
-        edit_btn.click()
+        self._click_and_load(edit_btn)
         form = PageFactory.create(AdminCategoryFormPage, self.page)
         # Form has no static PATH; sync on its slug field.
         return form.wait_until_loaded()
 
     @allure.step("Click Delete for category slug")
     def click_delete_for(self, slug: str) -> "AdminCategoriesPage":
-        """Click Delete (auto-accept window.confirm() dialog)."""
-        self.page.evaluate("() => { window.confirm = () => true; }")
+        """Click Delete, accept the confirmation (see ``AdminProductsPage``)."""
         delete_btn = self._row_for_slug(slug).locator(self._row_delete_button_css)
         delete_btn.scroll_into_view_if_needed()
-        delete_btn.click()
-        # Same-URL POST-redirect: wait on a POSITIVE element of the reloaded
-        # page, NOT the deleted row's absence (absence is satisfiable
-        # mid-navigation, before the new page renders).
-        #
-        # Same honesty as ``AdminProductsPage.click_delete_for``: the ``expect``
-        # below does NOT pin the reload.  ``_title`` renders identically before
-        # and after, so it is equally satisfiable against the PRE-navigation
-        # document; what actually synchronises this is ``click()``'s implicit
-        # wait for the navigation it initiated.  The assertion is kept as a cheap
-        # "the list still renders" anchor.  If Playwright ever drops that implicit
-        # wait, both delete paths need a real gate (``expect_navigation``), not a
-        # better anchor.
+        _, question = self.expect_dialog_accept(lambda: self._click_and_load(delete_btn))
+        if not question:
+            raise RuntimeError(f"Deleting category {slug} did not ask for confirmation.")
         expect(self._title).to_be_visible()
         return self

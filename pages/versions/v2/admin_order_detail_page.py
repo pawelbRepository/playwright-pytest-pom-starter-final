@@ -34,6 +34,11 @@ class V2AdminOrderDetailPage(AdminOrderDetailPage):
 
     # ── v2-only: status-transition actions ────────────────────
     @property
+    def _csrf_token(self) -> Locator:
+        # The one of the sign-out form: a final order has no status form.
+        return self.page.locator("[data-testid='admin-navbar'] input[name='csrf_token']").first
+
+    @property
     def _status_final_marker(self) -> Locator:
         return self.page.locator("[data-testid='admin-order-status-final']")
 
@@ -60,9 +65,23 @@ class V2AdminOrderDetailPage(AdminOrderDetailPage):
     def transition_to(self, target: str) -> "V2AdminOrderDetailPage":
         """Click the 'Mark as <target>' button.  Server redirects back
         to /admin/orders/<id> with the new status applied."""
-        self._status_button_for(target).click()
+        self._click_and_load(self._status_button_for(target))
         # Server redirects to the SAME URL (/admin/orders/<id>), so
         # wait_for_url can't gate it and the order number is invariant —
         # anchor the web-first wait on the status badge showing the NEW value.
         expect(self._status).to_have_text(target)
         return self
+
+    @allure.step("Send a status change the page offers no button for")
+    def request_transition(self, target: str) -> int:
+        """POST what the missing button would send; return the HTTP status.
+
+        400 means a rejected CSRF token, so the rule itself was not reached.
+        Reload the page to see what the server did.
+        """
+        form = {"csrf_token": self._csrf_token.input_value(), "target": target}
+        response = self.page.context.request.post(self.page.url, form=form)
+        try:
+            return response.status
+        finally:
+            response.dispose()

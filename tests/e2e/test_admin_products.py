@@ -38,7 +38,7 @@ class TestAdminProducts:
     @allure.severity(allure.severity_level.CRITICAL)
     @pytest.mark.smoke
     @pytest.mark.parallel_safe
-    def test_admin_can_create_product(self, request, page, admin_at_dashboard):
+    def test_admin_can_create_product(self, request, page, env, admin_at_dashboard):
         """Create + verify, with idempotent cleanup in a finalizer.
 
         Without it, a failed assertion in the verify block leaves a
@@ -50,6 +50,7 @@ class TestAdminProducts:
 
         def delete_the_product() -> None:
             with allure.step("Cleanup: delete the test product (idempotent)"):
+                products.navigate_to_and_wait(env.app_url)
                 if products.has_product(new_sku):
                     AdminWorkflow(page).delete_product(products, sku=new_sku)
         request.addfinalizer(delete_the_product)
@@ -77,20 +78,22 @@ class TestAdminProducts:
     @allure.severity(allure.severity_level.NORMAL)
     @pytest.mark.regression
     @pytest.mark.parallel_safe
-    def test_admin_can_edit_product(self, request, page, admin_at_dashboard):
+    def test_admin_can_edit_product(self, request, page, env, admin_at_dashboard):
         """Create + edit + verify, with cleanup in a finalizer."""
         sku = unique_sku("EDIT")
         products = admin_at_dashboard.navbar.open_products()
 
         def delete_the_product() -> None:
             with allure.step("Cleanup: delete the test product (idempotent)"):
+                products.navigate_to_and_wait(env.app_url)
                 if products.has_product(sku):
                     AdminWorkflow(page).delete_product(products, sku=sku)
         request.addfinalizer(delete_the_product)
 
         with allure.step("Set up: create a product to edit"):
             products = AdminWorkflow(page).create_product(
-                products, sku=sku, name="Before Edit", price=Decimal("1.00"), stock=1,
+                products, sku=sku, name="Before Edit", price=Decimal("1.00"), stock=3,
+                description="Not edited",
             )
 
         with allure.step("Apply edits: name + price"):
@@ -103,11 +106,15 @@ class TestAdminProducts:
             assert products.get_row_name(sku) == "After Edit"
             assert products.get_row_price(sku) == Decimal("99.99")
 
+        with allure.step("What was not edited is still there"):
+            assert products.get_row_stock(sku) == 3
+            assert products.click_edit_for(sku).get_description() == "Not edited"
+
     @allure.story("Admin can delete a product")
     @allure.severity(allure.severity_level.CRITICAL)
     @pytest.mark.smoke
     @pytest.mark.parallel_safe
-    def test_admin_can_delete_product(self, request, page, admin_at_dashboard):
+    def test_admin_can_delete_product(self, request, page, env, admin_at_dashboard):
         """Create + delete, with idempotent cleanup in a finalizer.
 
         Symmetric with the sibling create/edit tests in this file: if
@@ -122,6 +129,7 @@ class TestAdminProducts:
 
         def delete_the_product() -> None:
             with allure.step("Cleanup: ensure the test product is gone (idempotent)"):
+                products.navigate_to_and_wait(env.app_url)
                 if products.has_product(sku):
                     AdminWorkflow(page).delete_product(products, sku=sku)
         request.addfinalizer(delete_the_product)
