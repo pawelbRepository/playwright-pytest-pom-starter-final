@@ -13,7 +13,9 @@ never a raw `os.getenv`. The exceptions read raw on purpose are
 `TEST_PASSWORD`, `TEST_ADMIN_PASSWORD` (secrets that must not live in a
 settings model), `PYTEST_XDIST_WORKER` (set by the runner) and
 `PYTEST_DEBUG_TEMPROOT` (pytest's own temp-root variable, which conftest only
-defaults). `tests/unit/test_env_var_inventory.py` is the ledger of all four.
+defaults). `tests/unit/test_env_var_inventory.py` is the ledger of all four. A role
+added to `Environment` needs no entry there: conftest fills each `*_password` field
+from `TEST_<ROLE>_PASSWORD`.
 
 `Settings` uses `extra="forbid"` and binds no `env_file=`. **Keep both.**
 pydantic-settings' dotenv source ignores `env_prefix` and would hand the model
@@ -45,10 +47,12 @@ fixture.
 
 Credentials go through `Secret` (`utils/secret.py`), which masks in `repr` and
 `str` while `Locator.fill` still sends the real characters. `Environment`
-wraps the passwords itself. The channel to watch is Allure: `@allure.step`
-serialises a decorated method's arguments with `str(value)`, so a plain
-`password: str` parameter lands verbatim in every report — only a `Secret`
-is masked there.
+wraps every field whose name ends with `_password`; give any other secret to
+`Secret` yourself. Do not put one in an f-string, `str()` or `urlencode()`: that
+gives `****`. Everything a run writes (log, reports, Allure) is cleaned of
+every `Secret`, of what was typed into a secret field and of tokens in
+addresses. A password that is none of these lands there verbatim, for
+example as a parameter of an `@allure.step`.
 
 ## Timeout tiers
 
@@ -71,4 +75,5 @@ that chain, or it is unconstrained.
 `infrastructure/action_logging.py` patches `Locator` / `Page` once, centrally,
 and logs every action and read. Do not add a `click(element)` /
 `get_text(element)` helper layer — call Playwright inside page objects and let
-the instrumentation record it.
+the instrumentation record it. `BasePage._click_and_load` is the one exception:
+it waits for the document a click loads, and the log still names its caller.

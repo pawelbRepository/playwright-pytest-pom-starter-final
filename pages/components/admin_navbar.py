@@ -101,7 +101,7 @@ class AdminNavbar(BasePage):
         from pages.admin_login_page import AdminLoginPage
 
         self._open_user_menu()
-        self._logout_button.click()
+        self._click_and_load(self._logout_button)
         login = PageFactory.create(AdminLoginPage, self.page)
         self.page.wait_for_url(f"**{login.PATH}")
         return login.wait_until_loaded()
@@ -110,7 +110,7 @@ class AdminNavbar(BasePage):
     def open_products(self) -> "AdminProductsPage":
         from pages.admin_products_page import AdminProductsPage
 
-        self._products_link.click()
+        self._click_and_load(self._products_link)
         products = PageFactory.create(AdminProductsPage, self.page)
         self.page.wait_for_url(f"**{products.PATH}")
         return products.wait_until_loaded()
@@ -119,7 +119,7 @@ class AdminNavbar(BasePage):
     def open_orders(self) -> "AdminOrdersPage":
         from pages.admin_orders_page import AdminOrdersPage
 
-        self._orders_link.click()
+        self._click_and_load(self._orders_link)
         orders = PageFactory.create(AdminOrdersPage, self.page)
         self.page.wait_for_url(f"**{orders.PATH}")
         return orders.wait_until_loaded()
@@ -128,7 +128,7 @@ class AdminNavbar(BasePage):
     def open_users(self) -> "AdminUsersPage":
         from pages.admin_users_page import AdminUsersPage
 
-        self._users_link.click()
+        self._click_and_load(self._users_link)
         users = PageFactory.create(AdminUsersPage, self.page)
         self.page.wait_for_url(f"**{users.PATH}")
         return users.wait_until_loaded()
@@ -137,7 +137,7 @@ class AdminNavbar(BasePage):
     def open_dashboard(self) -> "AdminDashboardPage":
         from pages.admin_dashboard_page import AdminDashboardPage
 
-        self._dashboard_link.click()
+        self._click_and_load(self._dashboard_link)
         dashboard = PageFactory.create(AdminDashboardPage, self.page)
         self.page.wait_for_url(f"**{dashboard.PATH}")
         return dashboard.wait_until_loaded()

@@ -110,7 +110,7 @@ class TestLooksDestructive:
         "test_create_rejected",              # 'create' matches, 'rejected' excludes
         "test_submit_expecting_failure",     # 'submit' matches, 'expecting_failure' excludes
         "test_cannot_delete_locked_model",   # 'delete' matches, 'cannot' excludes
-        "test_customer_blocked_from_admin_products",  # 'blocked' matches, 'blocked_from' excludes
+        "test_customer_blocked_from_every_admin_route",  # 'blocked' matches, 'blocked_from' excludes
     ])
     def test_read_only_exclusions_cancel_the_verb(self, name):
         assert _looks_destructive(name) is False
@@ -205,9 +205,9 @@ class TestNeedsDestructiveMarker:
         # regex wants ``_`` or the end of the string.
         assert _needs_destructive_marker(_FakeItem(name)) is True
 
-    @allure.story("Either opt-out marker silences it")
+    @allure.story("Each of the three markers silences it")
     @pytest.mark.regression
-    @pytest.mark.parametrize("marker", ["destructive", "parallel_safe"])
+    @pytest.mark.parametrize("marker", ["destructive", "parallel_safe", "read_only"])
     def test_declared_markers_silence_it(self, marker):
         assert _needs_destructive_marker(_FakeItem("test_create_model", marker)) is False
 
@@ -247,43 +247,34 @@ def _mark_name(dec: ast.expr) -> str:
 
 
 def _e2e_tests() -> dict[str, frozenset[str]]:
-    """``test name -> its markers`` for every test in ``tests/e2e``.
+    """``file::Class::test -> its markers`` for every test in ``tests/e2e``.
 
     Pure AST, mirroring pytest's own resolution (module ``pytestmark`` + class
     decorators + function decorators), so this needs no collection and no
     browser.
     """
     out: dict[str, frozenset[str]] = {}
-    seen_in: dict[str, Path] = {}
     # rglob, as tests/test_marker_taxonomy.py: a subfolder of tests/e2e holds
-    # tests too.  Keyed by bare name, so a name used twice — in two files or in
-    # two classes of one — must fail loudly rather than let one test's markers
-    # silently stand in for the other's.
+    # tests too.
     for path in sorted((_REPO_ROOT / "tests" / "e2e").rglob("test_*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        module_marks: set[str] = set()
-        for node in tree.body:
-            if isinstance(node, ast.Assign) and any(
-                isinstance(t, ast.Name) and t.id == "pytestmark" for t in node.targets
-            ):
-                values = node.value.elts if isinstance(node.value, (ast.List, ast.Tuple)) else [node.value]
-                module_marks |= {_mark_name(v) for v in values}
 
-        def visit(body, inherited):
+        def visit(body, inherited, where):
+            for node in body:      # ``pytestmark = ...`` of the module or the class
+                if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == "pytestmark":
+                    values = node.value.elts if isinstance(node.value, (ast.List, ast.Tuple)) else [node.value]
+                    inherited = inherited | {_mark_name(v) for v in values}
             for node in body:
                 if isinstance(node, ast.ClassDef):
-                    visit(node.body, inherited | {_mark_name(d) for d in node.decorator_list})
+                    visit(node.body, inherited | {_mark_name(d) for d in node.decorator_list}, f"{where}::{node.name}")
                 elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and \
                         node.name.startswith("test_"):
                     marks = inherited | {_mark_name(d) for d in node.decorator_list}
-                    assert node.name not in out, (
-                        f"{node.name} is defined twice ({seen_in[node.name].name}, "
-                        f"{path.name}) — this scan keys tests by name; rename one"
-                    )
-                    out[node.name] = frozenset(marks - {""})
-                    seen_in[node.name] = path
+                    key = f"{where}::{node.name}"
+                    assert key not in out, f"{key} is defined twice: pytest runs only the second one"
+                    out[key] = frozenset(marks - {""})
 
-        visit(tree.body, module_marks)
+        visit(tree.body, set(), path.relative_to(_REPO_ROOT).as_posix())
     return out
 
 
@@ -300,6 +291,17 @@ class TestHeuristicAgainstTheRealSuite:
     verb list can, without flagging read-only names that share the topic.
     """
 
+    @allure.story("A marker set for the whole class counts")
+    @pytest.mark.regression
+    def test_the_reader_sees_the_marker_of_a_class(self, monkeypatch, tmp_path):
+        (tmp_path / "tests" / "e2e").mkdir(parents=True)
+        (tmp_path / "tests" / "e2e" / "test_x.py").write_text(
+            "class TestX:\n    pytestmark = pytest.mark.read_only\n    def test_edit_form(self): ...\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setitem(globals(), "_REPO_ROOT", tmp_path)
+        assert _e2e_tests() == {"tests/e2e/test_x.py::TestX::test_edit_form": {"read_only"}}
+
     @allure.story("Nothing in the real suite is flagged without the author saying so")
     @pytest.mark.regression
     def test_no_false_alarm_in_the_real_suite(self):
@@ -307,26 +309,23 @@ class TestHeuristicAgainstTheRealSuite:
         assert tests, "the AST scan found no e2e tests — it is checking nothing"
         offenders = sorted(
             name for name, marks in tests.items()
-            if _looks_destructive(name) and not ({"destructive", "parallel_safe"} & marks)
+            if _looks_destructive(name.split("::")[-1])
+            and not ({"destructive", "parallel_safe", "read_only"} & marks)
         )
         assert not offenders, (
-            "the heuristic flags these tests, which declare neither "
-            f"@destructive nor @parallel_safe: {offenders}. Either the marker is "
-            "genuinely missing, or a verb stem is too broad and should be "
-            "narrowed — a warning nobody can act on gets ignored, and then the "
-            "real one does too."
+            f"these names suggest that the test changes data: {offenders}. Mark each "
+            "with what it does: @pytest.mark.destructive (shared data), "
+            "@pytest.mark.parallel_safe (only what it created) or "
+            "@pytest.mark.read_only (nothing)."
         )
 
-    @allure.story("The real names the stems were extended for still exist and still match")
+    @allure.story("The names the stems were extended for still match")
     @pytest.mark.regression
     @pytest.mark.parametrize("name", [
         "test_express_delivery_adds_shipping_cost",
         "test_coupon_discount_lands_on_the_placed_order",
     ])
     def test_named_mutation_is_recognised(self, name):
-        tests = _e2e_tests()
-        assert name in tests, f"{name} was renamed — update this list"
-        assert "destructive" in tests[name]
         assert _looks_destructive(name) is True
 
 

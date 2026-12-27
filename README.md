@@ -7,15 +7,15 @@ Playwright `Locator` getters on each page object and a
 `@version_page`-decorated registry that resolves the right page class
 for two SUT markup generations (v1 ↔ v2), a multi-page workflow layer
 that orchestrates business flows, and integrated Allure reporting
-alongside Playwright-native traces, videos, and screenshots on failure.
+alongside Playwright-native traces and screenshots on failure.
 
 | | |
 |---|---|
 | **SUT** | ShopMock — Flask app, two versions side-by-side (v1: semantic IDs, single-page checkout, flat catalog; v2: `data-testid`, four-step checkout, categories, coupons, reviews, wishlist, user block, status transitions) |
-| **Language** | Python 3.13+ |
+| **Language** | Python 3.11+ (tested up to 3.15) |
 | **Browser engine** | Chromium (default) / Firefox / WebKit — Playwright 1.62+.  The Chromium engine launches the **real Chrome** channel by default (`FW_BROWSER_CHANNEL=chrome`); set it to `chromium` for the bundled build |
 | **Test runner** | pytest 9.0 + `pytest-playwright`, `pytest-rerunfailures`, `pytest-xdist`, `pytest-repeat`, `pytest-html`, `allure-pytest` |
-| **Reporting** | Allure (timestamped per-run dir), pytest-html standalone, native Playwright trace + video + screenshot on failure |
+| **Reporting** | Allure (timestamped per-run dir), pytest-html standalone, native Playwright trace + screenshot on failure (video on request) |
 | **Author / licence** | Paweł Baran — MIT, see [LICENSE](LICENSE) |
 
 ## Companion documentation
@@ -24,10 +24,13 @@ alongside Playwright-native traces, videos, and screenshots on failure.
   workflows, version overrides, environments, and tests
 - **[CONTRIBUTING.md § Adopting the framework for your SUT](CONTRIBUTING.md#11-adopting-the-framework-for-your-sut)**
   — **start here if you are pointing this template at a different
-  application**: the five-step playbook for replacing ShopMock (what to
-  delete, what to rewrite, what stays untouched)
+  application**: a one-page checklist, then the details (what to delete, what
+  to rewrite, what stays untouched, how to take later updates of the starter)
 - [INTENTIONAL_DECISIONS.shared.md](INTENTIONAL_DECISIONS.shared.md) — the
-  documented architectural decisions; read before extending anything
+  documented architectural decisions; look a rule up before you change it.
+  To add a test, CONTRIBUTING section 5 is enough
+- [CHANGELOG.md](CHANGELOG.md) — what a project that already uses the starter
+  will notice after an update
 - [RUNNING.md](RUNNING.md) — prerequisites, credentials, and every run
   command (subsets, markers, the parallel two-phase workflow, reports)
 - [mock_app/README.md](mock_app/README.md) — the System Under Test
@@ -38,7 +41,8 @@ alongside Playwright-native traces, videos, and screenshots on failure.
   in Polish: every run mode against ShopMock, with the expected results
 - [.cursor/README.md](.cursor/README.md) — what steers an AI agent here: the
   rules, the two skills (test cases from a story, bug reports), the post-edit
-  hook and the pre-commit script
+  hook and the pre-commit script; [AGENTS.md](AGENTS.md) points agents other
+  than Cursor to them
 
 ---
 
@@ -70,12 +74,12 @@ alongside Playwright-native traces, videos, and screenshots on failure.
 
 ## Quick start
 
-**Requires Python 3.13+** (`pyproject.toml` → `requires-python = ">=3.13"`).
+**Requires Python 3.11+** (`pyproject.toml` → `requires-python = ">=3.11"`).
 Check before installing anything — an older interpreter installs the
 dependencies happily and only fails later, at import time:
 
 ```powershell
-python -c "import sys; print('Python', sys.version.split()[0], 'OK') if sys.version_info >= (3,13) else sys.exit(f'Need Python 3.13+, found {sys.version.split()[0]} - see RUNNING.md')"
+python -c "import sys; print('Python', sys.version.split()[0], 'OK') if sys.version_info >= (3,11) else sys.exit(f'Need Python 3.11+, found {sys.version.split()[0]} - see RUNNING.md')"
 ```
 
 ```powershell
@@ -166,8 +170,9 @@ pytest -m smoke --env=shopmock_v2
 > PyCharm, create the venv with step 1 and attach it via *Add Interpreter → Add
 > Local Interpreter → **Existing** → `.venv\Scripts\python.exe`*.
 
-> On `--env=shopmock_v1` a large `deselected` count is expected — those are the
-> `@pytest.mark.v2` tests, which do not apply to v1.
+> A large `deselected` count is expected: the framework's own tests are opt-in
+> (`pytest -m framework`), and on `--env=shopmock_v1` the `@pytest.mark.v2` tests
+> do not apply.
 
 > The seeded credentials are defined in `mock_app/v{1,2}/seed.py`.
 > `config/environments.json` holds password **sentinels only**; the real values
@@ -183,12 +188,12 @@ playwright-python-pom-starter/
 │   ├── env_model.py                # Environment dataclass (typed env config)
 │   ├── environments.example.json   # Template for environments.json
 │   ├── environments.json           # Per-env URLs, credentials, app version  (.gitignored)
-│   ├── categories.json             # Allure category mappings (optional)
+│   ├── categories.json             # how Allure sorts the failures (RUNNING.md 4.1)
 │   └── settings.py                 # Pydantic Settings with FW_* env-var overrides
 ├── core/
 │   ├── base_page.py                # BasePage — thin: navigation, readiness, native page-level toolkit
 │   ├── page_factory.py             # PageFactory + @version_page decorator + registry
-│   └── types.py                    # AppVersion, Browser enums (only)
+│   └── types.py                    # AppVersion + VERSION_MARKERS, Browser
 ├── infrastructure/
 │   ├── browser_manager.py          # Launch + context kwargs builders for pytest-playwright
 │   └── action_logging.py           # Action/locate trail over the native API + named()
@@ -212,13 +217,15 @@ playwright-python-pom-starter/
 │   ├── products.py                 # SKU_* constants, unique_sku()
 │   ├── categories.py
 │   ├── coupons.py
+│   ├── admin_routes.py             # Every admin address, for the permission tests
 │   ├── checkout_types.py           # ShippingAddress, MockCard — leaf types, so pages/ imports SHAPES only
 │   └── checkout_data.py            # DEFAULT_SHIPPING, VALID_CARD (instances, read from the seeded customer)
 ├── tests/
 │   ├── conftest.py                 # Fixtures, hooks, CLI options
 │   ├── constants/                  # messages.py, order_status.py, user_roles.py
-│   ├── e2e/                        # 67 e2e tests (69 collected), marked smoke / regression / v2 / destructive / parallel_safe
+│   ├── e2e/                        # conftest.py (sign-in fixtures) + e2e tests, marked smoke / regression / v2 / destructive / parallel_safe
 │   ├── unit/                       # Browser-free framework unit tests (auto-marked framework)
+│   ├── demo_seeded_defects.py      # Two tests that fail on purpose; runs only when named
 │   ├── test_no_direct_page_construction.py   # Guard: build every page via PageFactory
 │   ├── test_named_timeout_tiers.py            # Guard: waiting sites name a timeout tier
 │   ├── test_versioning.py                     # Guard: @version_page registry resolution
@@ -251,6 +258,7 @@ playwright-python-pom-starter/
 ├── pytest.ini                      # Markers, addopts, log + artefact policy
 ├── requirements.txt                # Same dependency set, for CI installs
 ├── check_session.py                # "Am I signed in?" probe for the SSO knobs (RUNNING.md 3.8)
+├── allurerc.mjs                    # hands config/categories.json to Allure 3
 ├── .env.example                    # Template for the repo-root .env (FW_* knobs, TEST_* passwords)
 ├── shopmock-testy-przewodnik.md    # Polish walkthrough: running the suite against ShopMock
 ├── LICENSE                         # MIT
@@ -325,14 +333,14 @@ playwright-python-pom-starter/
 * **Workflows** orchestrate multi-page flows and return page objects.
   Workflows never assert — the test holds that responsibility — and
   never touch `page.locator(...)`.
-* **Page objects** expose intention-revealing methods (`add_to_cart`,
+* **Page objects** expose intention-revealing methods (`click_add_to_cart`,
   `sign_in`, `update_quantity`).  Each owns its locators as native
   Playwright `Locator` `@property` getters (`self.page.locator(...)` /
   `self.page.get_by_*`) and drives them directly (`.click()` /
   `.fill()` / `expect(...)`).
 * **BasePage** is thin: it owns navigation, page-readiness, and the
-  cross-cutting page-level toolkit (JS dialogs and window/tab
-  management).  It carries **no** element/locator helpers — those live
+  cross-cutting page-level toolkit (clicks that load a document, JS
+  dialogs, downloads and window/tab management).  It carries **no** element/locator helpers — those live
   on the page objects.
 
 ---
@@ -350,7 +358,8 @@ successful navigation and surface later as a confusing readiness or
 locator timeout.  `NavigationHTTPError` subclasses `RuntimeError`, so a
 caller can distinguish an **environment** failure (SUT down, route
 removed) from a plain programmer-contract `RuntimeError`, while broad
-`except RuntimeError` handlers still catch it.
+`except RuntimeError` handlers still catch it.  A click that loads a page
+raises it too, when that page answers 5xx.
 
 **Readiness anchor.**  Readiness has two halves on one page-unique
 element.  `is_page_loaded()` is the snapshot ("rendered right now?") and
@@ -384,9 +393,9 @@ session in conftest:
 | Tier | Setting (default) | Steers |
 |---|---|---|
 | probe     | `FW_PROBE_TIMEOUT` (2.0 s)       | shortest tier — optional / expected-absent element probes; also the post-`goto` landing grace in `navigate_to_and_wait` |
-| default   | `FW_DEFAULT_TIMEOUT` (5.0 s)     | ordinary ACTIONS — pushed into `set_default_timeout` per page |
+| default   | `FW_DEFAULT_TIMEOUT` (5.0 s)     | ordinary ACTIONS, and `wait_for` / `expect_popup` / `expect_response` without a `timeout=` — pushed into `set_default_timeout` per page.  For a click that loads a document it covers the click alone, not the server's answer |
 | assertion | `FW_ASSERTION_TIMEOUT` (30.0 s)  | `expect(...)` default — bound ONCE per session via `expect.set_options`; a page-object ctor `timeout=` no longer touches it, and a non-standard assertion overrides it locally with `timeout=`.  This is also every page's `wait_until_loaded()` (an `expect` on its anchor), so post-navigation readiness follows THIS knob |
-| page_load | `FW_PAGE_LOAD_TIMEOUT` (30.0 s)  | every NAVIGATION — pushed into `set_default_navigation_timeout` per page, so a bare `wait_for_url` / `wait_for_load_state` / `go_back` inherits it, as does `page.goto`. **Not** `navigate_to_and_wait`'s landing grace — that one is on the probe tier — and not the readiness wait that follows a landing (assertion tier), so raising this knob extends neither |
+| page_load | `FW_PAGE_LOAD_TIMEOUT` (30.0 s)  | every NAVIGATION — pushed into `set_default_navigation_timeout` per page, so a bare `wait_for_url` / `wait_for_load_state` / `go_back` inherits it, as do `page.goto` and the document loaded by a click through `BasePage._click_and_load`. **Not** `navigate_to_and_wait`'s landing grace — that one is on the probe tier — and not the readiness wait that follows a landing (assertion tier), so raising this knob extends neither |
 
 Page objects reach for a tier **by name** rather than hardcoding a literal, so
 each waiting site stays self-documenting and independently tunable.  The probe
@@ -407,7 +416,8 @@ timeout model*).
 
 **Fail-fast ordering.**  A single Pydantic validator enforces the tier
 order at startup: `probe ≤ default ≤ assertion ≤ page_load`, and every
-tier must be `> 0`.  A mis-ordered or non-positive config raises `ValidationError`
+tier must be `> 0` and at most 600 (they are SECONDS: `5000` is a value meant in
+milliseconds).  A mis-ordered or out-of-range config raises `ValidationError`
 before the first test rather than surfacing as a puzzling mid-suite
 timeout.
 
@@ -435,7 +445,17 @@ pytest tests/e2e/test_checkout.py::TestCheckout::test_customer_can_complete_chec
 `--env`, the destructive heuristic and the v1/v2 marker filtering come
 from this framework's `conftest.py`.  Everything else (`--browser`,
 `--headed`, `--slowmo`, `--tracing`, `--video`, `--screenshot`,
-`--output`) comes from `pytest-playwright`.
+`--output`) comes from `pytest-playwright`.  Four things to know about those:
+
+* `--output=<folder>` replaces the run's own `playwright/` folder.  The plugin
+  **empties** that folder first, so never point it at one that holds other files.
+* `--base-url=https://pr-42.example.com` runs the tests of the chosen `--env`
+  against that address instead of its `APP_URL`: one deployment per branch needs
+  no entry of its own.  `PYTEST_BASE_URL` does the same, exported (not in `.env`).
+  A `base_url` line in pytest.ini does not change that address: leave it out.
+* `--device="iPhone 13"` sets the user agent, touch, pixel ratio and screen size
+  of the phone; `FW_WINDOW_*` then sets only the size of a video.
+* One `--browser` per run: the launch settings follow the first one.
 
 ---
 
@@ -443,13 +463,15 @@ from this framework's `conftest.py`.  Everything else (`--browser`,
 
 ```
 smoke          Quick smoke tests
-regression     Full regression suite
+regression     Everything else (a smoke test is not marked regression too; the whole suite is pytest without -m)
 e2e            End-to-end browser flows
 framework      Framework-internal unit tests (no real browser)
 v2             v2-only feature  (deselected on --env=shopmock_v1)
 v1_only        v1-only feature  (deselected on --env=shopmock_v2)
+admin          Needs the admin account (added automatically); leave out with -m "not admin"
 destructive    Mutates shared seeded state → must run serial
 parallel_safe  Mutates state but uses unique entities only → safe under -n auto
+read_only      Changes nothing although its name has a mutation verb
 no_video       Record no video for this test, whatever --video says (both context paths)
 ```
 
@@ -465,19 +487,21 @@ pytest -m "not destructive" -n auto --env=shopmock_v2
 
 `conftest.py` runs a collection-time heuristic that warns when a test
 name suggests mutation (verbs like `create`, `delete`, `submit`,
-`register`, `checkout`, …) but the test lacks `@pytest.mark.destructive`
-or `@pytest.mark.parallel_safe`.  This catches forgotten markers as a
+`register`, `checkout`, …) but the test lacks `@pytest.mark.destructive`,
+`@pytest.mark.parallel_safe` and `@pytest.mark.read_only`.  This catches forgotten markers as a
 `UserWarning` at collection time rather than as a race-condition failure
 under `-n auto` later on.
 
 **Auto-markers by path.**  The collection hook also applies markers by
 location — tests under `tests/e2e/` get `@pytest.mark.e2e`, tests under
 `tests/unit/` **and** the `tests/test_*.py` guards get
-`@pytest.mark.framework` — so you never annotate those by hand.  Both
+`@pytest.mark.framework` — and one by fixture: a test that uses
+`require_admin_credentials`, directly or through `admin_at_dashboard`, gets
+`@pytest.mark.admin`.  You never annotate those by hand.  All three
 are declared in `pytest.ini` (required under `--strict-markers`, which
 the framework runs with).  The same hook deselects version-incompatible
-tests (`v2` on a v1 env, `v1_only` on a v2 env) unless `-m` explicitly
-names that marker.
+tests (`v2` on a v1 env, `v1_only` on a v2 env; the map is `VERSION_MARKERS` in
+`core/types.py`) unless `-m` explicitly names that marker.
 
 That comparison is exact: the environment's `APP_VERSION` must equal an
 `AppVersion` member value (`"1.0"` / `"2.0"`) character for character.
@@ -514,17 +538,17 @@ broken.  Most AST-scan the sources; `test_versioning.py` instead inspects the
 | Test | Enforces |
 |---|---|
 | `test_no_direct_page_construction.py` | Every page object is built through `PageFactory.create(...)`.  It AST-scans `pages/`, `workflows/`, and `tests/` and fails on any direct `SomePage(page, …)` construction.  Line-level opt-out: a `# allow-direct-construct` marker. |
-| `test_versioning.py` | The `@version_page` registry resolves the V2 override for a versioned page, `create()` honours the active version, and a bad version string raises `TypeError` at decoration time (never reaching the registry). |
-| `test_marker_taxonomy.py` | Every `tests/e2e/test_*` function carries **at least one run marker** (today `smoke` / `regression`) and **exactly one** `@allure.severity`, and every marker added programmatically in `conftest.py` is registered in `pytest.ini` (unregistered markers `INTERNALERROR` under `--strict-markers`). |
-| `test_named_timeout_tiers.py` | Every waiting site in `pages/`, `workflows/`, `core/`, `utils/` and `tests/e2e/` names a timeout tier (`self._probe_timeout` / `self._timeout` / `self._page_load_timeout`) instead of a bare numeric literal — in `timeout=` / `…_timeout=` / `timeout_ms=`, in `_ms(…)`, as the duration of `wait_for_timeout` / `set_default_timeout`, and as the DEFAULT of a `…timeout` / `…settle` parameter, which pins every caller that omits it — so it stays tunable via `FW_*`.  Line-level opt-out: a `# allow-raw-timeout` marker. |
+| `test_versioning.py` | The `@version_page` registry resolves the V2 override for a versioned page, `create()` honours the active version, and a bad version string raises `TypeError` at decoration time (never reaching the registry).  Under `pages/versions/`, a page class without `@version_page` fails, and so does a private getter that overrides nothing and is read nowhere: a misspelled override. |
+| `test_marker_taxonomy.py` | Every `tests/e2e/test_*` function carries **at least one run marker** (today `smoke` / `regression`) and **exactly one** `@allure.severity`, and every marker added programmatically in `conftest.py` is registered in `pytest.ini` (unregistered markers `INTERNALERROR` under `--strict-markers`).  A test outside `tests/e2e/` that takes a browser fixture as an argument fails too: the guards do not read it there, and a plain `pytest` skips it (`playwright` is allowed in a folder of its own such as `tests/api/`).  So does a test pytest never collects: in a file not named `test_*.py` or a class not named `Test*`. |
+| `test_named_timeout_tiers.py` | Every waiting site in `pages/`, `workflows/`, `core/`, `utils/` and `tests/e2e/` names a timeout tier (`self._probe_timeout` / `self._timeout` / `self._page_load_timeout`) instead of a bare numeric literal — in `timeout=` / `…_timeout=` / `timeout_ms=`, in `_ms(…)`, as the duration of `wait_for_timeout` / `set_default_timeout`, and as the DEFAULT of a `…timeout` / `…settle` parameter, which pins every caller that omits it — so it stays tunable via `FW_*`.  `sleep(…)` is rejected outright.  Line-level opt-out: a `# allow-raw-timeout` marker. |
 | `test_no_inline_selectors.py` | A public, non-property method in `pages/` / `workflows/` — or an `__init__` — never writes a selector itself (`.locator("…")` / `get_by_*("…")` with a literal, an f-string, or one built with `+`, `%` or `.format()`, positional or `selector=`): selectors live in named `@property` getters, a value-dependent one in a private builder (`_row_for(name)`).  No baseline.  Line-level opt-out: an `allow-inline-selector` marker with the reason beside it. |
-| `test_assertion_strength.py` | No `tests/e2e/` test that cannot fail: one with no assertion, one whose every assertion only checks a widget is present (`assert x.count() > 0`, `0 < len(x)`, a bare `assert x.count()` — a presence check next to real assertions is a legal precondition), or a reading compared with itself (the same expression on both sides, or a value copied on the line before). Two different readings of one page object — the cart total against the navbar badge — are a cross-surface check, not a tautology. |
+| `test_assertion_strength.py` | No `tests/e2e/` test that cannot fail: one with no assertion, one whose every assertion only checks a widget is present (`assert x.count() > 0`, `x.get_row_count() > 0`, `0 < len(x)`, a bare `assert x.count()` or `assert x.is_visible()` — a presence check next to real assertions is a legal precondition), a reading compared with itself (the same expression on both sides, or a value copied on the line before), a constant (`assert True`, `assert (x, "message")`), a method without its `()` (`assert x.is_visible`), or an assertion whose failure an `except` / `suppress` swallows. Two different readings of one page object — the cart total against the navbar badge — are a cross-surface check, not a tautology. |
 | `test_wiring_contract.py` | Mechanisms that keep reporting success while doing nothing: a `pages/` / `workflows/` directory without `__init__.py` (the pkgutil sweeps skip it), a guard scan root that no longer exists, a read of a `Settings` attribute that does not exist (chained off `get_settings()`, through a local bound from it, or off a `settings: Settings` parameter), an environment entry without `APP_URL` / `APP_VERSION`. |
-| `test_readiness_contract.py` | Every `PATH` page (base and v2 override) has a `wait_until_loaded()` below `BasePage` — the base stub raises `NotImplementedError` — and every page defining both readiness methods waits on the same element its `is_page_loaded()` reads; no method in `pages/` returns a page bare after waiting for its `x.PATH` (anywhere in the method, not only on the next line — the three post-submit methods may do so only in their timeout handler), and no page syncs on another page object's private element (`expect(detail._number)`).  Each detector has a self-test. |
-| `test_test_case_corpus.py` | The manual cases in `test-cases/` keep the header `test-cases/README.md` defines (title, the six header lines with their allowed values, a steps table opening with the preconditions, messages in quotes rather than bold); every **Story:** line names criteria its story has; a case's **Automated by:** test exists and carries `@allure.testcase("SM-TC-NNN")` back — both or neither, one test per case; the case's **Suite**, **Mutates** and **Version** match that test's markers; and the index in `test-cases/README.md` lists every case as it is.  Its readers have self-tests. |
-| `test_layer_contract.py` | The POM layer contract, as an invariant rather than a convention: `pages/`, `workflows/` and `core/` never `assert`; `workflows/` + `tests/e2e/` never build a `Locator` (`.locator(...)`, `get_by_*`) or call `expect(...)`; and `pages/` imports only what `_PAGES_IMPORT_ALLOWLIST` grants — `core/`, the named leaf helpers, the `test_data/` parameter types — so a page can never import a workflow, not even lazily inside a method.  Line-level opt-out: an `# allow-layer-breach` marker. |
+| `test_readiness_contract.py` | Every `PATH` page (base and v2 override) has a `wait_until_loaded()` below `BasePage` — the base stub raises `NotImplementedError` — and every page defining both readiness methods waits on the same element its `is_page_loaded()` reads; no method in `pages/` returns a page bare after waiting for its `x.PATH` (anywhere in the method, not only on the next line — the three post-submit methods may do so only in their timeout handler), and no page syncs on another page object's private element (`expect(detail._number)`).  A native `.click()` whose next wait is a URL or the page title loads a page, so it must be `_click_and_load`.  Each detector has a self-test. |
+| `test_test_case_corpus.py` | The manual cases in `test-cases/` keep the header `test-cases/README.md` defines (title, the six header lines with their allowed values, a steps table opening with the preconditions, a result for every later step, messages in quotes rather than bold); every **Story:** line names criteria its story has, or links a tracker; no file in the folder is left unread; a case's **Automated by:** test exists and carries `@allure.testcase("SM-TC-NNN")` back — both or neither, one test per case; the case's **Suite**, **Mutates** and **Version** match that test's markers; and the index in `test-cases/README.md` lists every case as it is.  Its readers have self-tests. |
+| `test_layer_contract.py` | The POM layer contract, as an invariant rather than a convention: `pages/`, `workflows/` and `core/` never `assert`; `workflows/` + `tests/e2e/` never build a `Locator` (`.locator(...)`, `get_by_*`) or call `expect(...)`; nothing calls an action or a read on `page` with a selector (`page.click("#x")`, `page.fill(...)`, `page.wait_for_selector(...)`); and `pages/` imports only what `_PAGES_IMPORT_ALLOWLIST` grants — `core/`, the named leaf helpers, the `test_data/` parameter types — so a page can never import a workflow, not even lazily inside a method; and `core/`, `utils/`, `infrastructure/`, `config/` import nothing from `pages/`, `workflows/`, `tests/` or `test_data/`.  Line-level opt-out: an `# allow-layer-breach` marker. |
 
-**Unit tests (`tests/unit/`, no browser):** 30 modules, each pinning one
+**Unit tests (`tests/unit/`, no browser):** each module pins one
 seam the e2e suite cannot reach — what follows is a sample, not an
 inventory.  They cover the action-logging wrappers, the `@reader_step`
 decorator every `get_*` reader carries, and `BasePage`; the
@@ -611,7 +635,7 @@ This is the single, complete reference for every steering variable.
 | `FW_USE_BROWSER_PROFILE` | `false` | keep a persistent on-disk browser profile, so an interactive login survives between runs |
 | `FW_USER_DATA_DIR` | `.browser-profile` | where that profile lives (relative → repo root; suffixed per environment and per xdist worker: `.browser-profile-shopmock_v1-gw0`) |
 | `FW_USE_STORAGE_STATE` | `false` | inject a previously captured session |
-| `FW_STORAGE_STATE` | `auth.json` | path to that `storage_state` JSON |
+| `FW_STORAGE_STATE` | `auth.json` | path to that `storage_state` JSON; a relative one starts at the repository root |
 | `FW_DOWNLOAD_DIR` | `downloads` | where a page object files what the SUT hands it (an export), per environment: `downloads/shopmock_v1/` (relative → repo root; gitignored) |
 | `FW_ACCEPT_DOWNLOADS` | `false` | whether the BROWSER may write a download to disk — **off on purpose, the opposite of Playwright's default**: on a managed corporate machine that write killed the browser about half the time. The `download` event still fires with its URL, and `BasePage._download_via` reads the file over the session instead. Turn it on for a SUT whose file a GET replay cannot fetch (a POST export, a one-time link, a revoked `blob:`): `_download_via` then reads the browser's own copy. See [RUNNING.md 4.4](RUNNING.md#44-downloaded-files) |
 | `FW_ENV_NAME` | `""` | not a knob: the `settings` fixture fills it from `--env`, and it names the profile, download and report directories so two environments can run at once. Exporting it is refused at startup with a pointer to `--env`, since the run would overwrite it anyway |
@@ -627,6 +651,8 @@ This is the single, complete reference for every steering variable.
 | `FW_PAGE_LOAD_TIMEOUT` | `30.0` | Every NAVIGATION (seconds): `page.goto`, plus a bare `wait_for_url` / `wait_for_load_state` / `go_back` — they inherit it through the per-page `set_default_navigation_timeout` — plus `wait_for_page_load()` / `wait_for_network_idle()`.  Does **not** extend `navigate_to_and_wait`'s landing grace, which is on the probe tier; see the tier table above |
 | `FW_WINDOW_WIDTH` | `1920` | browser width — in HEADLESS this is the context **viewport**, so changing it changes what the tests see (responsive breakpoints included) |
 | `FW_WINDOW_HEIGHT` | `1080` | browser height — same caveat |
+| `FW_LOCALE` | *(empty)* | the user's language, e.g. `pl-PL` (`navigator.language`, `Accept-Language`, date and number formats); empty = the browser's own, which differs between machines and between headed and headless. Set it when a test reads dates, numbers or translated text |
+| `FW_TIMEZONE` | *(empty)* | the user's time zone, e.g. `Europe/Warsaw`; empty = the machine's |
 | `FW_VIDEO_WIDTH` | `0` | video width; `0` inherits `FW_WINDOW_WIDTH`. Separate knob so a recording can be made lighter **without** moving the viewport under the tests |
 | `FW_VIDEO_HEIGHT` | `0` | video height; `0` inherits `FW_WINDOW_HEIGHT`. Resolution is Playwright's only video lever — no bitrate, no fps, fixed codec. Both must be set together or neither — half a size is rejected at startup. Savings are content-dependent (VP8 compresses a static page well at any size) |
 | `FW_SLOW_MO_MS` | `0` | slow-motion delay between actions (ms); `--slowmo` mirrors it |
@@ -656,7 +682,8 @@ The three `FW_LOG_*` knobs (plus `FW_ALLURE_READ_STEPS` / `FW_ALLURE_ASSERT_STEP
 > `FW_USER_DATA_DIR`, `FW_USE_STORAGE_STATE` with an empty `FW_STORAGE_STATE`,
 > `FW_USE_CLIENT_CERT` with an empty `FW_CLIENT_CERT_ORIGIN` — because a gate
 > that is on with nothing behind it would otherwise run the whole suite
-> unauthenticated.  See
+> unauthenticated.  An empty **number** or **choice** (`FW_DEFAULT_TIMEOUT`,
+> `FW_BROWSER`) is a validation error as well.  See
 > [INTENTIONAL_DECISIONS.shared.md](INTENTIONAL_DECISIONS.shared.md), *A
 > set-but-empty boolean knob is UNSET, not OFF*.
 
@@ -677,8 +704,9 @@ conftest loads into the environment at import:
 
 | Variable | Supplies | Notes |
 |---|---|---|
-| `TEST_PASSWORD` | seeded customer password (`Pass123!`) | injected into the env's `USER_PASSWORD`; the suite `pytest.skip(...)`s if `FW_REQUIRE_AUTHENTICATION_DATA` is on and it is missing |
-| `TEST_ADMIN_PASSWORD` | seeded admin password (`Admin123!`) | required only when the env block declares an `ADMIN_EMAIL` |
+| `TEST_PASSWORD` | seeded customer password (`Pass123!`) | injected into the env's `USER_PASSWORD`; if `FW_REQUIRE_AUTHENTICATION_DATA` is on and it is missing, the e2e tests skip and the run ends with exit code 4, whatever else passed |
+| `TEST_ADMIN_PASSWORD` | seeded admin password (`Admin123!`) | needed by every test marked `admin` when the env block declares an `ADMIN_EMAIL`; without it those tests skip and the run ends with exit code 4 |
+| `TEST_<ROLE>_PASSWORD` | the password of a role you added, e.g. `TEST_MANAGER_PASSWORD` | fills the field `manager_password` of `Environment`; see CONTRIBUTING §6, "Add a role" |
 
 > **Privacy note:** secrets (password / card / token) are keyword-masked
 > **always**, with one carve-out: an element that carries a MESSAGE rather
@@ -688,6 +716,20 @@ conftest loads into the environment at import:
 > default — the shop's seed data is fabricated, and masking `'Doe'` to
 > `'****'` would hurt log diagnostics — but flips to masked with
 > `FW_MASK_PERSONAL_DATA=true` for environments carrying real data.
+> That switch covers the log, not the evidence of a failure: screenshots, the
+> page source, step parameters in Allure and `trace.zip` still show the page.
+> Only a `Secret`, what was typed into a secret field and tokens in addresses are taken
+> out of everything: logs, errors, Allure steps, the page source and the console, also
+> out of steps and assertions of your own. Screenshots and the trace keep them (the full
+> list is in INTENTIONAL_DECISIONS.shared.md §22).
+> A token is known by the name of its parameter: `token`, `api_key`, `signature`, a long
+> `code` and a few more (`_TOKEN_PARAMETERS` in `utils/secret.py`, add your own there), a
+> JSON Web Token by its shape. Any other token your test knows, for example
+> `/reset/<token>` from an e-mail, is hidden once you register it on a line of its own:
+> `Secret(token)`. Put the plain `token` into the address: a `Secret` there turns into
+> `****`.
+> With real data also set `FW_SCREENSHOT_ON_FAILURE=false`, run with
+> `--screenshot=off --tracing=off`, and keep the reports inside the team.
 > `FW_LOG_LOCATE_VALUES=false` redacts every read and fill value down to
 > `<N chars>` regardless.
 
@@ -712,7 +754,9 @@ conftest loads into the environment at import:
 Passwords are sentinel-only in the JSON and **must** be supplied via
 the `TEST_PASSWORD` / `TEST_ADMIN_PASSWORD` env vars.  A missing
 `TEST_PASSWORD` skips the whole session; a missing `TEST_ADMIN_PASSWORD`
-skips only the admin tests, through a function-scoped fixture.
+skips only the admin tests.  Either way the run ends with exit code **4**, so a
+renamed CI secret cannot pass for a green build.  To leave the admin tests out
+on purpose, select the rest: `pytest -m "not admin"`.
 
 ### Which file does what — the practical answer
 
@@ -749,7 +793,7 @@ FW_MY_KNOB=x                    # ← RuntimeError at startup: unknown FW_* vari
 | Group | Variables |
 |---|---|
 | Version / environment | `FW_APP_VERSION`, `FW_ENV_NAME` (filled from `--env`; exporting it is refused) |
-| Browser | `FW_BROWSER`, `FW_HEADLESS`, `FW_BROWSER_CHANNEL`, `FW_IN_CONTAINER`, `FW_IGNORE_HTTPS_ERRORS`, `FW_WINDOW_WIDTH`, `FW_WINDOW_HEIGHT`, `FW_VIDEO_WIDTH`, `FW_VIDEO_HEIGHT`, `FW_SLOW_MO_MS` |
+| Browser | `FW_BROWSER`, `FW_HEADLESS`, `FW_BROWSER_CHANNEL`, `FW_IN_CONTAINER`, `FW_IGNORE_HTTPS_ERRORS`, `FW_WINDOW_WIDTH`, `FW_WINDOW_HEIGHT`, `FW_LOCALE`, `FW_TIMEZONE`, `FW_VIDEO_WIDTH`, `FW_VIDEO_HEIGHT`, `FW_SLOW_MO_MS` |
 | Timeouts (seconds) | `FW_PROBE_TIMEOUT`, `FW_DEFAULT_TIMEOUT`, `FW_ASSERTION_TIMEOUT`, `FW_PAGE_LOAD_TIMEOUT` |
 | Authentication | `FW_USE_BROWSER_PROFILE`, `FW_USER_DATA_DIR`, `FW_USE_STORAGE_STATE`, `FW_STORAGE_STATE`, `FW_USE_CLIENT_CERT`, `FW_CLIENT_CERT_ORIGIN`, `FW_CLIENT_CERT_PFX`, `FW_CLIENT_CERT_PATH`, `FW_CLIENT_CERT_KEY_PATH`, `FW_CLIENT_CERT_PASSPHRASE`, `FW_REQUIRE_AUTHENTICATION_DATA` |
 | Logging | `FW_LOG_ACTIONS`, `FW_LOG_LOCATES`, `FW_LOG_LOCATE_VALUES`, `FW_MASK_PERSONAL_DATA`, `FW_ALLURE_READ_STEPS`, `FW_ALLURE_ASSERT_STEPS` |
@@ -765,7 +809,7 @@ python -c "from config.settings import Settings; print('\n'.join('FW_'+n.upper()
 
 **What may go in `config/environments.json`.**  Five keys are mandatory;
 `ADMIN_*` are optional (their absence means "this environment has no admin").
-Extra keys are accepted **but silently ignored** — see the warning below.
+Any other key is an error, unless it starts with `_` — see below.
 
 ```json
 "my_qa": {
@@ -797,27 +841,20 @@ admin_email: str = ""   # ┐
 admin_name: str = ""    # ├─ optional; empty means "no admin on this environment"
 admin_password: str = ""# ┘
 
-# …and from_dict() reads every one of them BY NAME:
-return cls(
-    app_url=data["APP_URL"],
-    app_version=data["APP_VERSION"],
-    ...
-)
+# …and from_dict() fills each of them from the key with its name in capitals.
 ```
 
 It also validates *sensibility*, not just presence: no required value may be
 empty (except `USER_PASSWORD`, which the env var overrides anyway), `APP_URL`
-must parse as an http(s) URL with a host, and `USER_EMAIL` / `ADMIN_EMAIL` must
-look like addresses.
+must parse as an http(s) URL with a host, and a `USER_EMAIL` / `ADMIN_EMAIL` with an
+`@` must look like an address. A plain login name (`jkowalski`) is fine too.
 
-> ⚠️ **A missing key shouts; an extra key stays silent.**  Because `from_dict`
-> names every key it wants, anything else in the JSON is simply never read.
-> Add `"TENANT": "acme"` to an environment and it validates fine — and then
-> vanishes.  **Adding a key to the JSON alone does nothing**: you also add the
-> field and the `from_dict` line in `config/env_model.py`, plus `_REQUIRED_KEYS`
-> if it is mandatory.  (Contrast with `FW_*`, where an unknown name is a loud
-> `RuntimeError` — the asymmetry is deliberate: `FW_*` names are typed from
-> memory, this file is edited rarely and on purpose.)
+> **An unknown key is an error too**, so a misspelled `ADMIN_EMAIL` cannot quietly
+> skip the admin tests.  To add a key of your own, add the field with a default
+> to `Environment` in `config/env_model.py`, plus `_REQUIRED_KEYS` if it is
+> mandatory.  End the name of a password with `_password` (`manager_password`):
+> that is what hides it in logs and reports.  For another account see
+> CONTRIBUTING §6, "Add a role".  A key that starts with `_` is a comment.
 
 **Where a typo surfaces.**  Each class of mistake has its own guard:
 
@@ -827,6 +864,7 @@ look like addresses.
 | `FW_HEADLESS=maybe` (bad value) | `ValidationError` — pydantic type-checks the field |
 | `Settings(headles=True)` (typo in code) | `ValidationError` — `extra="forbid"` |
 | `APP_UR` instead of `APP_URL` in the JSON | `UsageError` at session start (exit 4): "…ValueError: Environment config missing required keys: APP_URL" |
+| `ADMIN_EMIAL` instead of `ADMIN_EMAIL` | `UsageError` at session start (exit 4): "…ValueError: Environment config has unknown keys: ADMIN_EMIAL …" |
 | `"APP_VERSION": "2"` instead of `"2.0"` in the JSON | `UserWarning` at collection naming the value and the `AppVersion` members (version deselection would otherwise fail silently OPEN), **then** a `ValidationError` from the `settings` fixture that ERRORS every test reaching it — the warning is the readable diagnosis ahead of that cascade |
 | `--env=typo` | `UsageError` at session start, exit 4, listing the available environments — once, before any test is scheduled |
 | `MY_VARIABLE=x` in `.env` | nothing — and rightly so, it is not framework config |
@@ -887,9 +925,9 @@ prior session.  The same SUT therefore falls through to a login form the test
 now has to fill by hand, or presents a native certificate-picker dialog that
 automation cannot click.
 
-**Verifying it worked needs a separate tool.**  The e2e suite signs in
-explicitly in every test, so it passes whether or not a mechanism below carried
-a session — it cannot tell you anything about them.  `check_session.py` in the
+**Verifying it worked needs a separate tool.**  The e2e suite passes whether or
+not a mechanism below carried a session: a test uses one that already belongs to
+its customer, and signs in through the form otherwise.  `check_session.py` in the
 repo root answers that one question: it opens the SUT with these same settings
 and reports whether the browser is signed in, and as whom.  Operational recipes
 are in [RUNNING.md §3.8](RUNNING.md#38-running-against-an-sso--client-certificate-sut).
@@ -917,14 +955,15 @@ together when the SUT wants both a session and an mTLS handshake.
 ### A. Persistent browser profile — closest to the Selenium behaviour
 
 The browser keeps a real profile directory, so an interactive login — SSO, MFA,
-a certificate prompt — **survives between runs**: sign in once, every later run
-starts authenticated.
+a certificate prompt — **survives between runs**: sign in once, later runs start
+authenticated.  (A test that signs in as somebody else, or registers, signs the
+profile out of the application; sign in again after such a run.)
 
 ```powershell
 $env:FW_USE_BROWSER_PROFILE = 'true'
 $env:FW_BROWSER_CHANNEL = 'chrome'   # the default already; shown for clarity
-pytest -m smoke --headed             # first run: sign in by hand, once
-pytest -m smoke --headed             # every later run: already signed in
+python check_session.py --headed --pause   # sign in by hand (ShopMock: tick "Remember me"), press Enter
+pytest -m smoke                            # starts signed in
 ```
 
 `FW_BROWSER_CHANNEL` matters as much as the profile: only a **real branded
@@ -1007,8 +1046,8 @@ workers; an exported session can:
 ```
 Phase 1 (serial, profile)     sign in ONCE, interactively
                               → export the session to auth.json
-Phase 2 (parallel, N workers) FW_USE_STORAGE_STATE=true → zero logins,
-                              no profile-directory contention
+Phase 2 (parallel, N workers) FW_USE_STORAGE_STATE=true → no logins for that
+                              user, no profile-directory contention
 ```
 
 Captured sessions expire.  When the suite suddenly starts failing at the first
@@ -1068,7 +1107,7 @@ source slot, and trail messages are indented two spaces:
 
 ```
 [INFO] login_page.sign_in:NNN:   Fill [LoginPage.password field] input[name='password'] = '****'
-[INFO] cart_page.click_checkout_unsynced:NNN:   Click [V2CartPage.checkout button] [data-testid='checkout-btn']
+[INFO] cart_page.click_checkout:NNN:   Click [V2CartPage.checkout button] [data-testid='checkout-btn']
 [DEBUG] cart_page.is_empty:NNN:   Count [V2CartPage.empty] [data-testid='cart-empty'] -> 1
 [WARNING] customer_navbar._open_user_menu:NNN:   Click [V2CustomerNavbar.user menu toggle] #user-menu-toggle FAILED after 5.0s: Locator.click: Timeout 5000ms exceeded.
 ```
@@ -1083,7 +1122,7 @@ which logs it at DEBUG; the read trail logs its own at DEBUG, alongside the
 rest of that channel.
 
 It comes from the log format (`%(module)s.%(funcName)s:%(lineno)d`, in `pytest.ini`
-and the file handler in `tests/conftest.py`) plus `stacklevel=2` on the action
+and the file handler in `tests/conftest.py`) plus the `stacklevel` of the action
 wrappers, which log on behalf of their caller. The logger name is deliberately not
 rendered — the call site already identifies the source. The bracketed owner is the **runtime**
 class (`type(owner).__name__`), so a getter declared on `CustomerNavbar` reads
@@ -1113,7 +1152,7 @@ def _row_for_sku(self, sku: str) -> Locator:
 
 Pass `owner=self` — it stamps the owning page-object class into the label, so
 the trail reads `Click [CartPage.product row SKU-001]` instead of a bare element
-name.  All 13 builder call sites in this repo pass it.  And route every
+name.  Every builder in this repo passes it.  And route every
 interpolated value through `css_string()` / `xpath_literal()`
 (`utils/selector_escape.py`) — a raw f-string breaks on the first value
 containing a quote.
@@ -1133,14 +1172,17 @@ a non-standard assertion overrides the default locally with `timeout=`).
 
 Secrets are masked by keyword (`password` / `cvv` / `token` / `otp` /
 `card_number` / `payment-card` / `expiry` / …) over both the selector and the
-element's variable-name label, so a masked field stays masked however it is
+element's variable-name label, for everything typed with `fill` / `type` and
+everything read back (`press` and `select_option` print what they are given),
+so a masked field stays masked however it is
 logged.
 
 The card tokens are **qualified on purpose**: a bare `card` also matched
 innocent UI reads (`wishlist-card`, `admin-order-detail-card`) and blanked the
 log exactly where it was most useful.  A payment field whose selector says
 neither `card_number`/`payment-card`/`expiry` nor any other listed token is NOT
-masked — name such a field accordingly, or add its token to
+masked — name its getter accordingly (`_password_field` works whatever the
+language of the application), or add its token to
 `infrastructure/action_logging.py::_SECRETS`.
 
 ---
@@ -1162,22 +1204,29 @@ under `reports/` with a timestamp in each name):
   * `--tracing=retain-on-failure` — open the trace with
     `python -m playwright show-trace reports/run_<timestamp>_<env>/playwright/.../trace.zip`
   * `--screenshot=only-on-failure`
-  * `--video=retain-on-failure`
-* **Console + page errors** — captured live via `page.on("console")`
-  and `page.on("pageerror")`, buffered per-page, drained into the
-  Allure attachment on failure (`CONSOLE_*`).
+  * `--video=off` — the trace already shows every step, and recording each
+    test costs time even when the recording is thrown away.  Ask for it with
+    `--video=retain-on-failure`
+* **Console, page errors and failed requests** — one Allure attachment per
+  open tab on failure (`CONSOLE_*`).  A request that got a status of 400 or
+  more, a network error or no answer is one line, without its query string:
+  `[HTTP 500] POST https://app.example/api/login`.
 * **File log** — `test.log` (DEBUG-level; one per worker under `-n`).
 * **Flake retry** — `pytest.ini` sets `--reruns=1 --reruns-delay=2`
   (pytest-rerunfailures): a failed test gets **one** retry after a 2 s
   delay to absorb a transient flake.  **Allure attachments** are
   rerun-aware: `conftest.py::pytest_runtest_makereport` names them
   `<PHASE>_attempt<N>_<test>`, so a retry never overwrites the previous
-  attempt's screenshot / page HTML / console log.
-  Playwright's own on-disk artefacts are **not** attempt-suffixed — trace
-  and video are written by pytest-playwright under
-  `<run folder>/playwright/<test>/`, keyed on the nodeid alone, so a rerun
-  **overwrites** the previous attempt's `trace.zip`.  When you need the
-  first attempt's trace specifically, re-run that test with `--reruns=0`.
+  attempt's screenshot / page HTML / console log.  The retry's trace and
+  video go to `<run folder>/playwright/<test>-retry1/`, beside the first
+  attempt's.
+
+  > **A trace can hold a password.**  `trace.zip` stores everything typed into
+  > the page and the sign-in request, and Playwright cannot mask it, so the
+  > trace of a failed test that signed in contains that password even though the
+  > log and the reports do not.  Use accounts made for tests only, and keep the
+  > `playwright/` folder inside the team (the CI example below uploads only
+  > `allure/`).
 * **Per-run grouping (default)** — every artefact for a run (Allure, HTML,
   log, Playwright output) is collected under a single
   `reports/run_<timestamp>_<env>/` folder rather than scattered timestamped
@@ -1245,8 +1294,8 @@ class ProfilePage(BasePage):
         return self
 
     # ── Actions ──────────────────────────────────────────────
-    # Plain string — no ``{value}`` placeholder.  Allure 2.15+ can misbind
-    # positional args, and the action log already prints the filled value.
+    # Plain string — no ``{value}`` placeholder: the action log already prints
+    # the filled value.
     @allure.step("Set first name")
     def set_first_name(self, value: str) -> "ProfilePage":
         self._first_name.fill(value)
@@ -1254,8 +1303,8 @@ class ProfilePage(BasePage):
 
     @allure.step("Click Save (profile)")
     def click_save(self) -> "ProfilePage":
-        self._save_button.click()
-        expect(self._title).to_be_visible()  # web-first settle
+        self._click_and_load(self._save_button)  # submits a form: wait for the new document
+        expect(self._title).to_be_visible()
         return self
 ```
 
@@ -1273,8 +1322,8 @@ class ProfilePage(BasePage):
   the pages in `pages/`.
 * An action that navigates to a page returns it as
   `next.wait_until_loaded()` — after `wait_for_url(f"**{next.PATH}")` for a
-  `PATH` page, directly for a PATH-less one (a detail page whose URL carries
-  an id) — never as a bare `next`, and never by waiting on `next`'s private
+  `PATH` page (skip that line when the address carries parameters), directly
+  for a PATH-less one (a detail page whose URL carries an id) — never as a bare `next`, and never by waiting on `next`'s private
   elements itself.  A PATH-less page therefore implements
   `wait_until_loaded()` too.
 * Locators are `@property` getters returning a Playwright `Locator`.
@@ -1324,7 +1373,7 @@ class TestCustomerAuth:
 ```
 
 Built-in fixtures available to every test (excerpt — the full list lives in
-`tests/conftest.py`):
+`tests/conftest.py`, and the ShopMock ones in `tests/e2e/conftest.py`):
 
 | Fixture | Returns | Notes |
 |---|---|---|
@@ -1435,23 +1484,31 @@ prefer it.
   handler **before** the action that triggers it:
 
   ```python
-  result, dialog_text = self.expect_dialog_accept(
-      lambda: self._delete_button.click(),
+  _, question = self.expect_dialog_accept(
+      lambda: self._click_and_load(self._delete_button),
   )
   ```
 
-  For Bootstrap-style `onsubmit="return confirm(...)"` forms (where the
-  prompt fires during submission), override `window.confirm` in-page
-  instead.  `BasePage` has no `evaluate` wrapper, so call
-  `self.page.evaluate(...)` directly:
+  The same helper covers `onsubmit="return confirm(...)"` forms.  Check the
+  returned text (`AdminProductsPage.click_delete_for` does): an empty one means
+  the app no longer asks.
+
+* **A link that opens a new tab** — give the new tab a page object of its own.  The
+  old one stays on the old tab, and both work, navbar included:
 
   ```python
-  self.page.evaluate("() => { window.confirm = () => true; }")
-  self._delete_button.click()
+  @allure.step("Open invoice")
+  def open_invoice(self) -> "InvoicePage":
+      from pages.invoice_page import InvoicePage
+      with self.page.expect_popup(timeout=self._ms(self._page_load_timeout)) as popup:
+          self._invoice_link.click()
+      return PageFactory.create(InvoicePage, popup.value).wait_until_loaded()
   ```
 
-* **Multi-tab** — `self.window_count`, `self.switch_to_window(index)`,
-  `self.close_current_window_and_switch(index)`.  `switch_to_window`
+  Without the `timeout=` a tab whose page answers after more than 5 s fails.
+
+* **One page object for several tabs** — `self.window_count`,
+  `self.switch_to_window(index)`, `self.close_current_window_and_switch(index)`.  `switch_to_window`
   re-points `self._page` to the new tab, so calls **on this object** act on
   the switched tab.
 
@@ -1462,14 +1519,14 @@ prefer it.
   > `close_current_window_and_switch` it drives a *closed* one
   > (`TargetClosedError`).  Nothing in this repo calls these helpers and the
   > mock app opens no second tab, so it costs nothing here; on a real
-  > multi-tab SUT, construct a fresh page object for the new tab via
-  > `PageFactory.create(...)` rather than reusing one across the switch.
+  > multi-tab SUT prefer the page object per tab shown above.
 
 ---
 
 ## CI hints
 
-Suggested layout for a CI job:
+Suggested layout for a CI job, after `actions/checkout` and
+`actions/setup-python` with the Python version your team uses (3.11 or newer):
 
 ```yaml
 - name: Install deps
@@ -1479,15 +1536,30 @@ Suggested layout for a CI job:
     .venv/bin/python -m pip install -r mock_app/requirements.txt
     .venv/bin/python -m playwright install --with-deps chromium
 
-- name: Start mock app
+# Opt-in, so they need their own step — without it a fully green pipeline has
+# verified the SUT and nothing about the framework.  First, because they need no
+# app and no credentials.
+- name: Framework tests (browser-free)
+  run: .venv/bin/pytest -m framework
+
+- name: Create the environment config
+  # environments.json is git-ignored.  For your own SUT write the file here.
+  run: cp config/environments.example.json config/environments.json
+
+- name: Start mock app and wait for it
   # POSIX backgrounding and the POSIX venv layout (.venv/bin/) — this snippet
   # assumes ubuntu-latest, whose default shell is bash. On a windows-latest
   # runner the default shell is pwsh and the venv layout is .venv/Scripts/;
   # use `Start-Process` there, and drop --with-deps (Linux only).
   shell: bash
-  run: .venv/bin/python mock_app/run_all.py &
+  run: |
+    .venv/bin/python mock_app/run_all.py &
+    curl -fsS -o /dev/null --retry 30 --retry-delay 1 --retry-connrefused http://localhost:5002/login
 
 - name: Phase 1 — destructive tests (serial)
+  # The faulthandler options: a page stuck in an endless script can block a test
+  # for good, so 5 minutes in one test end the run (under -n, only that worker).
+  timeout-minutes: 20
   env:
     TEST_PASSWORD: ${{ secrets.TEST_PASSWORD }}
     TEST_ADMIN_PASSWORD: ${{ secrets.TEST_ADMIN_PASSWORD }}
@@ -1495,9 +1567,14 @@ Suggested layout for a CI job:
     FW_IN_CONTAINER: 'true'
     # The framework default is real Chrome, which this runner does not install.
     FW_BROWSER_CHANNEL: 'chromium'
-  run: .venv/bin/pytest -m destructive --env=shopmock_v2
+  run: >
+    .venv/bin/pytest -m destructive --env=shopmock_v2
+    -o faulthandler_timeout=300 -o faulthandler_exit_on_timeout=true
 
 - name: Phase 2 — everything else (parallel)
+  # Also after a red phase 1, whose exit code still fails the job.
+  if: ${{ !cancelled() }}
+  timeout-minutes: 20
   env:
     TEST_PASSWORD: ${{ secrets.TEST_PASSWORD }}
     TEST_ADMIN_PASSWORD: ${{ secrets.TEST_ADMIN_PASSWORD }}
@@ -1505,21 +1582,22 @@ Suggested layout for a CI job:
     FW_IN_CONTAINER: 'true'
     # The framework default is real Chrome, which this runner does not install.
     FW_BROWSER_CHANNEL: 'chromium'
-  run: .venv/bin/pytest -m "not destructive" -n auto --env=shopmock_v2
-
-# The framework's own tests are opt-in, so they need their own step — without
-# it a fully green pipeline has verified the SUT and nothing about the
-# framework. No app, no credentials, well under a minute.
-- name: Framework tests (browser-free)
-  run: .venv/bin/pytest -m framework
+  run: >
+    .venv/bin/pytest -m "not destructive" -n auto --env=shopmock_v2
+    -o faulthandler_timeout=300 -o faulthandler_exit_on_timeout=true
 
 - name: Upload Allure results
+  # Only allure/: a trace in playwright/ can hold the password a test typed.
   if: always()
   uses: actions/upload-artifact@v4
   with:
     name: allure-results
     path: reports/run_*/allure/
 ```
+
+GitLab, Azure DevOps and Jenkins show test results from a JUnit file: add
+`--junitxml=reports/junit-<phase>.xml` to each `pytest` command (one file per
+command, or the second overwrites the first) and publish `reports/junit-*.xml`.
 
 `FW_IN_CONTAINER=true` switches on `--no-sandbox` + the `/dev/shm`
 workaround for Chromium running inside Docker / CI runners.  It does **not**
@@ -1529,6 +1607,11 @@ also needs `FW_BROWSER_CHANNEL=chromium` (both steps above set it).  The two
 knobs are deliberately independent — a container CAN have Chrome installed, and
 the framework refuses to guess which.
 
+> **A retry can hide a real fault.**  A test that passes only on the second try
+> ends in `RERUN` at the bottom of the run and exit code 0.  In a run without
+> `-n`, `--fail-on-flaky` gives it exit code **7**; under `-n` the option does
+> nothing, so read the `RERUN` list.
+
 > **Why CI installs from `requirements.txt` while the Quick start uses
 > `pip install -e .`.**  CI installs dependencies without building the project;
 > the editable install is the developer path, and it additionally enforces
@@ -1536,15 +1619,19 @@ the framework refuses to guess which.
 > The two files carry the **same version ranges** — `requirements.txt` and
 > `[project].dependencies` in `pyproject.toml` must be kept in sync when you
 > bump one; `pyflakes` is the `dev` extra in `pyproject.toml` and an inline
-> line in `requirements.txt`.  Neither is a lockfile: if you need byte-identical CI builds, add a
-> `pip freeze` lockfile rather than assuming these ranges provide it.
+> line in `requirements.txt`.  `playwright` and `pytest-playwright` are held to the
+> tested minor version, because newer ones change details the framework copies
+> from them; to raise them, change both files, run `pytest -m framework` and do
+> what the failing guards say.  Neither file is a lockfile: if you need
+> byte-identical CI builds, add a `pip freeze` lockfile.
 
 > **Every phase needs its own `env:` block.**  The credential gate lives in a
 > *session* fixture: with `TEST_PASSWORD` unset the whole session is skipped.
 > Plain pytest exits **0** for that — a green build having run zero e2e tests —
 > so the framework overrides it to **4** (`USAGE_ERROR`) whenever tests were
-> collected and none executed, and logs the skip reasons that actually fired
-> (`TEST_PASSWORD is not set`, a v2-only test on a v1 environment …).  Treat that as a net,
+> collected and none executed, or any test was skipped for a missing password,
+> and logs the skip reasons that actually fired (`TEST_PASSWORD … is not set`, a
+> v2-only test on a v1 environment …).  Treat that as a net,
 > not a licence to skip the block: repeat it per step (as above) or hoist it to
 > `jobs.<id>.env`, and still assert the secret is present in a step *before*
 > pytest, which names a rotated/renamed secret faster than an exit code can:
@@ -1559,26 +1646,20 @@ the framework refuses to guess which.
 
 ## Seeded defects (teaching canaries)
 
-Two defects are planted on purpose, one per app version.  They are **not**
-bugs to report — they exist so a newcomer meets both shapes of UI failure on
-day one, and so the suite proves it can still catch them.
+Two tests fail on purpose, one per app version, so that a newcomer meets both
+shapes of UI failure on day one.  They live in `tests/demo_seeded_defects.py`,
+whose name does not match `test_*.py`: no ordinary run collects them, and every
+suite is green without them.  Name the file to see them:
 
-| Version | Where | Failing test | Failure mode |
-|---|---|---|---|
-| **v1** | `pages/order_confirmation_page.py::_order_total` — selector `#order-total_broken_intentionally`, template renders `id="order-total"` | `test_checkout.py::test_customer_can_complete_checkout` | `Locator.inner_text: Timeout 5000ms exceeded`, call log naming the selector |
-| **v2** | `pages/versions/v2/product_page.py::get_review_count` — returns `count() + 1` | `test_v2_reviews.py::test_seeded_reviews_are_visible` | `assert 3 == 2` — plain expected-vs-actual, no timeout |
-
-Expected results while they are in place:
-
-```
-pytest --env=shopmock_v1     34 passed, 1 failed
-pytest --env=shopmock_v2     68 passed, 1 failed
-pytest -m framework         all passed, 1 skipped (browser-free; unaffected)
+```powershell
+pytest tests/demo_seeded_defects.py --env=shopmock_v1   # 1 failed: the selector
+pytest tests/demo_seeded_defects.py --env=shopmock_v2   # 1 failed: the wrong value
 ```
 
-Find them both with `grep -rn "_intentionally" pages/`; each carries a comment
-explaining itself.  Remove them by restoring `#order-total` and dropping the
-`+ 1` — both are one-line edits, after which every suite is green.
+| Version | What the demo breaks (only while it runs) | Failure mode |
+|---|---|---|
+| **v1** | `OrderConfirmationPage._order_total` gets the selector `#order-total_broken_intentionally`; the template renders `id="order-total"` | `Locator.inner_text: Timeout 5000ms exceeded`, call log naming the selector |
+| **v2** | `V2ProductPage.get_review_count` returns one more than there are cards | `assert 3 == 2` — plain expected-vs-actual, no timeout |
 
 **Why two, and why different.**  Almost every UI failure is one of these two
 shapes, and they are diagnosed differently:
@@ -1596,18 +1677,17 @@ here rather than one.
 
 **Two further lessons they encode.**
 
-*The v1 canary is invisible on v2.*  `V2OrderConfirmationPage` overrides
-`_order_total` with `[data-testid='order-total']`, so `--env=shopmock_v2` is
-unaffected by it.  A version override completely masks a defect in its base
+*The v1 defect would be invisible on v2.*  `V2OrderConfirmationPage` overrides
+`_order_total` with `[data-testid='order-total']`, so a broken base getter
+changes nothing on `--env=shopmock_v2`.  A version override completely masks a defect in its base
 class — worth knowing before you conclude "it works on v2, so the page object
 is fine".
 
-*The v2 canary is invisible to a relative assertion.*  `get_review_count` is
-called by two tests.  The absolute one (`== 2`) fails.  The relative one
-(`== count_before + 1`) reads the same inflated number on both sides, so the
+*The v2 defect would be invisible to a relative assertion.*  `== 2` fails on
+it.  `== count_before + 1` reads the same inflated number on both sides, so the
 error cancels out and the test stays green while the page object is broken.
-That is the concrete argument for the exact-count assertion the seeded-review
-test uses, and the comment above it says so.
+That is the concrete argument for the exact count in
+`test_v2_reviews.py::test_seeded_reviews_are_visible`.
 
 ---
 
@@ -1616,16 +1696,17 @@ test uses, and the comment above it says so.
 | Symptom | Cause | Fix |
 |---|---|---|
 | `TEST_PASSWORD environment variable is not set` skip | env var not exported | `$env:TEST_PASSWORD = 'Pass123!'` (or `FW_REQUIRE_AUTHENTICATION_DATA=false` for a login-less SUT) |
-| `UsageError: --env='shopmock_v2': KeyError: "Unknown environment 'shopmock_v2'. Available: …"` (exit 4) | `config/environments.json` missing the env block | Copy from `environments.example.json` |
+| `ERROR: --env='shopmock_v2': KeyError: "Unknown environment 'shopmock_v2'. Available: …"` (exit 4) | `config/environments.json` missing the env block | Copy from `environments.example.json` |
 | `SUT is not answering on http://localhost:5001…` + exit code 4 | mock app not started — the pre-flight catches it before the first test, serially and under `-n` | `python mock_app\run_v1.py` (or `run_v2.py`) |
 | `playwright._impl._errors.Error: Executable doesn't exist` | browser binary not installed | `python -m playwright install chromium` |
 | `Chromium distribution 'chrome' is not found` | the default channel is real Chrome, and it is not installed on this machine | `python -m playwright install chrome` (system-wide), or `$env:FW_BROWSER_CHANNEL = 'chromium'` to use Playwright's bundled build |
 | `playwright install` fails with `unable to get local issuer certificate` / `self-signed certificate in certificate chain` | corporate TLS-inspecting proxy — the bundled Node downloader uses its own CA bundle, not the OS store | `$env:NODE_TLS_REJECT_UNAUTHORIZED = "0"` for that one command (then `Remove-Item Env:\NODE_TLS_REJECT_UNAUTHORIZED`), or point `NODE_EXTRA_CA_CERTS` at the corporate root CA — see [Quick start](#quick-start) |
+| `asyncio.run() cannot be called from a running event loop` in a test that runs after a browser test | Playwright's sync API keeps its event loop running in the main thread until the session ends | Run the coroutine in a thread: `ThreadPoolExecutor(1).submit(asyncio.run, work()).result()`, or run the `asyncio` tests in a separate `pytest` command |
 | Many `[v2] deselected` items on v1 env | working as designed | `--env=shopmock_v2` to pick v2-marked tests |
 | Tests racing in `-n auto` | a destructive test lacks the marker | Add `@pytest.mark.destructive` or `@pytest.mark.parallel_safe` |
 | Intermittent destructive-test failures nobody edited | a 2nd pytest process (other dev / CI) mutating the same shared mock DB | the bundled mock DB assumes one concurrent runner — give each dev its own mock instance/DB, or serialize |
 | `Locator.click: Timeout 5000ms exceeded` | element really isn't there | Open the retained trace: `python -m playwright show-trace reports/run_<ts>_<env>/playwright/.../trace.zip` |
-| Allure "Categories" tab empty | `config/categories.json` missing | Drop your category JSON there; conftest copies it into each run |
+| Allure shows only its own two categories | `config/categories.json` is missing, or Allure 3 was not started in the repository root | Restore the file (conftest copies it into each run); Allure 3 reads it through `allurerc.mjs` |
 | `--headed` on Linux CI hangs / `cannot open display` | no X server on the runner — and the framework default is **headed** (`Settings.headless = False`), so this hits even without `--headed` | Export `FW_HEADLESS=true` (as the CI snippet above does — omitting `--headed` is *not* enough) or run under `xvfb-run` |
 | `UnicodeEncodeError: 'charmap' codec can't encode` at session end (Windows) | non-UTF-8 OS locale (e.g. Polish `cp1250`) writing Unicode to a report | The HTML-report write is already forced to UTF-8 (`conftest.py`); for any *other* tool's encoding error set `$env:PYTHONUTF8 = '1'` (or enable Windows "Use Unicode UTF-8" in Region settings) |
 

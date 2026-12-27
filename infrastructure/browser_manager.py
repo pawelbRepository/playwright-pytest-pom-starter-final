@@ -72,8 +72,8 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 #
 # Sourced from playwright 1.62 ``chromiumSwitches.ts::disabledFeatures`` — the
 # floor this project declares, so on a conforming install the two lists agree.
-# The guard nevertheless checks COVERAGE rather than equality, because the
-# declared range is open at the top (``<2.0``): a later Playwright that stops
+# The guard nevertheless checks COVERAGE rather than equality, so that raising
+# the Playwright limit does not fail on a harmless extra: a later one that stops
 # disabling something leaves a harmless extra here (Chromium ignores feature
 # names it does not know), while a name the INSTALLED driver disables and this
 # tuple omits is silently re-enabled on every run — the failure worth catching.
@@ -116,7 +116,7 @@ _CHROMIUM_DIALOG_ARGS: tuple[str, ...] = (
     # at it.  ``--disable-notifications`` covers ONLY the notification kind;
     # this answers every other permission request with "block" instead of
     # opening a bubble and waiting for a human who is not there.
-    # Firefox's counterpart is ``geo.enabled`` + ``dom.webnotifications.enabled``
+    # Firefox's counterpart is ``permissions.default.geo`` + ``dom.webnotifications.enabled``
     # below, which is where this gap was found: the category was closed on one
     # engine and open on the other.
     "--deny-permission-prompts",
@@ -247,7 +247,7 @@ def silence_profile_prompts(
 # One category is still one-sided, and deliberately named rather than papered
 # over: PERMISSIONS.  ``--deny-permission-prompts`` auto-denies every request
 # kind on Chromium (camera, microphone, clipboard, MIDI, geolocation), while
-# Firefox's side closes only geolocation (``geo.enabled``) and notifications
+# Firefox's side closes only geolocation (``permissions.default.geo``) and notifications
 # (``dom.webnotifications.enabled``, which already had its own Chromium twin in
 # ``--disable-notifications``).  A SUT asking for the camera therefore opens a
 # real doorhanger under ``FW_BROWSER=firefox`` and none under Chromium.  Closing
@@ -292,7 +292,9 @@ _FIREFOX_USER_PREFS: dict[str, object] = {
     "extensions.formautofill.addresses.enabled": False,
     "extensions.formautofill.creditCards.enabled": False,
     "dom.webnotifications.enabled": False,
-    "geo.enabled": False,
+    # 2 = refuse without asking.  ``geo.enabled: False`` removes the whole API, so
+    # a test that grants the permission would find no ``navigator.geolocation``.
+    "permissions.default.geo": 2,
     "browser.translations.automaticallyPopup": False,
     "browser.translations.enable": False,
     # Counterparts to Chromium's --no-default-browser-check / --no-first-run:
@@ -406,8 +408,8 @@ def build_context_args(settings: Settings | None = None) -> dict:
     ``no_viewport=True`` so the page fills the *maximised* window (Chromium
     ``--start-maximized`` in :func:`build_launch_args`) and renders like a
     real browser — a fixed viewport inside a headed window looks cropped.
-    The two keys are mutually exclusive; the ``browser_context_args`` fixture
-    drops ``viewport`` whenever ``no_viewport`` is set.
+    With ``--device`` the ``browser_context_args`` fixture puts the device's own
+    screen in the place of both.
 
     (The default action timeout is set on the page in BasePage — keeping it
     here would couple context creation to a Playwright millisecond unit that
@@ -443,6 +445,10 @@ def build_context_args(settings: Settings | None = None) -> dict:
     else:
         # Headed: no fixed viewport — the page fills the maximised window.
         args["no_viewport"] = True
+    if cfg.locale:
+        args["locale"] = cfg.locale
+    if cfg.timezone:
+        args["timezone_id"] = cfg.timezone
     # ── Authentication for an SSO / client-certificate SUT (all off by default) ──
     # Injected here rather than in conftest so EVERY context built from these
     # args inherits them, and so the shapes stay unit-testable without pytest.
@@ -470,7 +476,7 @@ def build_context_args(settings: Settings | None = None) -> dict:
         # Reuse a session captured with
         # ``playwright codegen <url> --save-storage=auth.json`` so the run skips
         # an interactive SSO login entirely.
-        args["storage_state"] = cfg.storage_state.strip()
+        args["storage_state"] = str(cfg.storage_state_file(_REPO_ROOT))
     if client_certs := cfg.client_certificates():
         # Present the client certificate to the IdP directly, so it logs in
         # silently instead of falling through to a login form.  For CI /

@@ -92,8 +92,8 @@ class AdminUsersPage(BasePage):
         legitimately is.
         """
         return [
-            r.locator(self._row_email_css).inner_text().strip()
-            for r in self._row_any.all()
+            text.strip()
+            for text in self._row_any.locator(self._row_email_css).all_inner_texts()
         ]
 
     # NOTE — this read is MASKED when FW_MASK_PERSONAL_DATA is on, even though a

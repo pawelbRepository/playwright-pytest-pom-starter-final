@@ -2,7 +2,7 @@
 
 **Story:** [SM-US-03](stories/SM-US-03-wishlist.md) — AC2, AC5
 
-**Automated by:** not automated — no test signs in as a second customer after a wishlist change
+**Automated by:** `tests/e2e/test_v2_wishlist.py::TestV2Wishlist::test_wishlist_is_separate_per_customer`
 
 **Version:** v2
 

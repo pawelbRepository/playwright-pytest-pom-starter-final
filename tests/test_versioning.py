@@ -30,6 +30,7 @@ it holds for any application and stays quiet for one that has no version layer.
 """
 from __future__ import annotations
 
+import ast
 import pathlib
 from unittest.mock import MagicMock
 
@@ -42,6 +43,10 @@ from config.settings import Settings, get_settings, override_settings
 from core.base_page import BasePage
 from core.page_factory import _REGISTRY, PageFactory, version_page
 from core.types import AppVersion
+
+# The first and the last version this application lists; the same one if it has one.
+V1, V2 = (list(AppVersion)[i] for i in (0, -1))
+_two_versions = pytest.mark.skipif(V1 is V2, reason="this application has one version")
 
 _VERSIONS_DIR = pathlib.Path(__file__).resolve().parents[1] / "pages" / "versions"
 
@@ -89,7 +94,7 @@ def test_the_sandbox_fixture_really_restores_the_registry():
     class Other(Probe):
         __skip_is_page_loaded_check__ = True
 
-    key, newkey = (Probe, AppVersion.V2), (Other, AppVersion.V2)
+    key, newkey = (Probe, V2), (Other, V2)
     _REGISTRY[key] = Probe  # a PRE-EXISTING entry the sandbox must preserve
     try:
         gen = registry_sandbox.__wrapped__()
@@ -127,7 +132,7 @@ def synthetic_pair(registry_sandbox):
         def _title(self):
             return self.page.locator("#synthetic-v1")
 
-    @version_page(SynthBase, AppVersion.V2)
+    @version_page(SynthBase, V2)
     class SynthV2(SynthBase):
         @property
         def _title(self):
@@ -142,7 +147,7 @@ def as_v2():
     Settings exactly (not just reset-to-default) so a full-suite run is never
     contaminated by this module."""
     prior = get_settings()
-    override_settings(Settings(app_version=AppVersion.V2))
+    override_settings(Settings(app_version=V2))
     try:
         yield
     finally:
@@ -153,7 +158,7 @@ def test_version_page_registers_the_override(synthetic_pair):
     """The 'register' half: the decorator puts (base, version) → override in the
     registry."""
     base, override = synthetic_pair
-    assert _REGISTRY.get((base, AppVersion.V2)) is override
+    assert _REGISTRY.get((base, V2)) is override
 
 
 def test_version_page_rejects_a_non_enum_version(registry_sandbox):
@@ -174,20 +179,22 @@ def test_version_page_rejects_a_non_enum_version(registry_sandbox):
         "a rejected registration must not reach the registry"
 
 
+@_two_versions
 def test_factory_falls_back_to_base_on_v1(synthetic_pair):
     """No V2 in play → the base class is used unchanged."""
     base, _ = synthetic_pair
-    got = PageFactory.create(base, MagicMock(), version=AppVersion.V1)
+    got = PageFactory.create(base, MagicMock(), version=V1)
     assert type(got) is base
 
 
 def test_factory_resolves_v2_by_explicit_version(synthetic_pair):
     """Explicit ``version=V2`` → the registered override is returned."""
     base, override = synthetic_pair
-    got = PageFactory.create(base, MagicMock(), version=AppVersion.V2)
+    got = PageFactory.create(base, MagicMock(), version=V2)
     assert isinstance(got, override)
 
 
+@_two_versions
 def test_the_override_actually_changes_behaviour(synthetic_pair):
     """Type resolution alone would be a hollow guarantee.
 
@@ -195,8 +202,8 @@ def test_the_override_actually_changes_behaviour(synthetic_pair):
     both versions and prove the same getter reaches a different selector.
     """
     base, _ = synthetic_pair
-    v1 = PageFactory.create(base, MagicMock(), version=AppVersion.V1)
-    v2 = PageFactory.create(base, MagicMock(), version=AppVersion.V2)
+    v1 = PageFactory.create(base, MagicMock(), version=V1)
+    v2 = PageFactory.create(base, MagicMock(), version=V2)
 
     _ = v1._title
     _ = v2._title
@@ -252,3 +259,50 @@ def test_autodiscovery_actually_walked():
         "silently falls back to the base class and v2 tests exercise v1 page "
         "objects."
     )
+
+
+def _version_classes():
+    return [
+        cls
+        for module in pages.versions._discovered_modules
+        for cls in vars(module).values()
+        if isinstance(cls, type) and issubclass(cls, BasePage) and cls.__module__ == module.__name__
+    ]
+
+
+def test_every_versioned_page_is_registered():
+    """The sweep in ``pages/versions/__init__.py`` only warns, and a warning does
+    not stop the run: the v2 tests then fail later, on v1 selectors."""
+    registered = set(_REGISTRY.values())
+    forgotten = [
+        cls.__qualname__ for cls in _version_classes()
+        if cls not in registered and not cls.__dict__.get("__skip_version_check__", False)
+    ]
+    assert not forgotten, f"no @version_page(Base, AppVersion.X) on: {forgotten}"
+
+
+def _orphans(cls, read: set[str]) -> list[str]:
+    """Private names *cls* adds that no base class has and nothing reads."""
+    return [
+        name for name in vars(cls)
+        if name.startswith("_") and not name.startswith("__") and name not in read
+        and not any(name in vars(base) for base in cls.__mro__[1:])
+    ]
+
+
+def test_no_versioned_getter_is_a_misspelled_override():
+    """``_chekout_button`` replaces nothing: the page keeps the v1 selector."""
+    read = {
+        node.attr
+        for path in _VERSIONS_DIR.parent.rglob("*.py")
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Attribute)
+    }
+    orphans = [f"{cls.__qualname__}.{name}" for cls in _version_classes() for name in _orphans(cls, read)]
+    assert not orphans, f"overrides nothing and nothing reads it - misspelled?: {orphans}"
+
+
+def test_the_orphan_detector_sees_a_misspelled_getter(synthetic_pair):
+    base, _ = synthetic_pair
+    misspelled = type("V2", (base,), {"_titel": property(lambda self: None), "_title": property(lambda self: None)})
+    assert _orphans(misspelled, read={"_title"}) == ["_titel"]

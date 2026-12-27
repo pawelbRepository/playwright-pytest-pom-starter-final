@@ -4,6 +4,9 @@ from __future__ import annotations
 import allure
 import pytest
 
+from config.env_model import Environment
+from core.types import AppVersion
+from test_data.admin_routes import ADMIN_ROUTES, ADMIN_ROUTES_V2
 from test_data.users import ADMIN, CUSTOMER_JANE, CUSTOMER_JOHN
 from tests.constants.messages import (
     AuthorizationMessages,
@@ -13,6 +16,10 @@ from tests.constants.order_status import ORDER_STATUSES_V2
 from tests.constants.user_roles import ROLE_ADMIN, ROLE_CUSTOMER
 from utils.text_match import is_token_in_text
 from workflows.auth_workflow import AuthWorkflow
+
+
+def _admin_routes(env: Environment) -> tuple[tuple[str, str], ...]:
+    return ADMIN_ROUTES_V2 if env.app_version == AppVersion.V2 else ADMIN_ROUTES
 
 
 @allure.epic("ShopMock")
@@ -102,15 +109,37 @@ class TestAdminOrdersAndUsers:
             assert users.get_role_for(ADMIN.email) == ROLE_ADMIN
             assert users.get_role_for(CUSTOMER_JOHN.email) == ROLE_CUSTOMER
 
-    @allure.story("Customer hitting an admin route gets 403")
+    @allure.story("Customer hitting any admin route gets 403")
     @allure.severity(allure.severity_level.CRITICAL)
     @pytest.mark.regression
-    def test_customer_blocked_from_admin_products(self, page, env):
+    def test_customer_blocked_from_every_admin_route(self, page, env):
         with allure.step("Sign in as a regular customer"):
-            AuthWorkflow(page).login_as_customer(env)
+            navbar = AuthWorkflow(page).login_as_customer(env).navbar
 
-        with allure.step("Direct GET /admin/products → 403 Forbidden page"):
-            page.goto(f"{env.app_url.rstrip('/')}/admin/products")
+        with allure.step("Every admin route answers 403"):
+            base = env.app_url.rstrip("/")
+            statuses = {
+                f"{method} {path}": navbar.request_status(method, f"{base}{path}")
+                for method, path in _admin_routes(env)
+            }
+            opened = {route: status for route, status in statuses.items() if status != 403}
+            assert not opened, f"admin routes that do not refuse a customer: {opened}"
+
+        with allure.step("In the browser: the Forbidden page"):
+            page.goto(f"{base}/admin/products")
             assert is_token_in_text(page.content(), AuthorizationMessages.FORBIDDEN_PAGE), (
                 f"Expected 403 page, got URL {page.url!r}"
             )
+
+    @allure.story("Anonymous visitor hitting any admin route is sent to sign in")
+    @allure.severity(allure.severity_level.CRITICAL)
+    @pytest.mark.regression
+    def test_anonymous_visitor_blocked_from_every_admin_page(self, page, env):
+        navbar = AuthWorkflow(page).open_customer_login(env).navbar
+        base = env.app_url.rstrip("/")
+        statuses = {
+            path: navbar.request_status(method, f"{base}{path}")
+            for method, path in _admin_routes(env) if method == "GET"
+        }
+        opened = {path: status for path, status in statuses.items() if status != 302}
+        assert not opened, f"admin pages that do not redirect an anonymous visitor: {opened}"

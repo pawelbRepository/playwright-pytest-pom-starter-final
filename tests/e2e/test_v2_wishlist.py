@@ -5,6 +5,7 @@ import allure
 import pytest
 
 from test_data.products import SKU_MECHANICAL_KEYBOARD, SKU_NOTEBOOK_A5
+from test_data.users import CUSTOMER_JANE
 from workflows.auth_workflow import AuthWorkflow
 
 
@@ -107,9 +108,36 @@ class TestV2Wishlist:
         with allure.step("Wishlist preserved: still contains the SKU"):
             assert wishlist.is_page_loaded()
             assert wishlist.has_product(SKU_NOTEBOOK_A5)
-            # Equality (not >=1): catches a regression where the
-            # post-login wishlist accidentally reads another user's
-            # rows.  The fixture guarantees we started empty + added
-            # exactly one SKU, so the badge must be exactly 1.
+            # Equality (not >=1): the fixture guarantees we started empty
+            # and added exactly one SKU, so the badge must be exactly 1.
             # Symmetric with test_cart_survives_logout_login.
             assert catalog2.navbar.get_wishlist_count() == 1
+
+    @allure.testcase("SM-TC-010")
+    @allure.story("Another customer sees nothing of my wishlist")
+    @allure.severity(allure.severity_level.CRITICAL)
+    @pytest.mark.regression
+    def test_wishlist_is_separate_per_customer(self, page, v2_env, customer_with_empty_wishlist):
+        with allure.step("John saves a product"):
+            product = customer_with_empty_wishlist.open_product_by_sku(SKU_NOTEBOOK_A5)
+            product.click_add_to_wishlist()
+            assert product.navbar.get_wishlist_count() == 1
+
+        with allure.step("Jane signs in and sees none of it"):
+            AuthWorkflow(page).logout(product)
+            catalog = AuthWorkflow(page).login_with_credentials(
+                v2_env, CUSTOMER_JANE.email, v2_env.user_password,
+            )
+            assert catalog.navbar.get_signed_in_username() == CUSTOMER_JANE.full_name
+            assert catalog.navbar.get_wishlist_count() == 0, (
+                "Jane sees John's product, or somebody saved one on her list by hand"
+            )
+            wishlist = catalog.navbar.click_wishlist()
+            assert wishlist.get_visible_skus() == []
+            product = wishlist.navbar.click_catalog().open_product_by_sku(SKU_NOTEBOOK_A5)
+            assert not product.is_in_wishlist()
+
+        with allure.step("John still has it"):
+            AuthWorkflow(page).logout(product)
+            wishlist = AuthWorkflow(page).login_as_customer(v2_env).navbar.click_wishlist()
+            assert wishlist.get_visible_skus() == [SKU_NOTEBOOK_A5]

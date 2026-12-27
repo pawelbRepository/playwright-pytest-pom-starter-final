@@ -70,6 +70,14 @@ class TestStatusWordsAreUnconditional:
     def test_other_phases_left_to_pytest(self, when):
         assert pytest_report_teststatus(_report("passed", when=when), _config(markup=True)) is None
 
+    @allure.story("An xfail keeps pytest's own word")
+    @pytest.mark.regression
+    @pytest.mark.parametrize("outcome", ["skipped", "passed"])   # xfailed, xpassed
+    def test_xfail_left_to_pytest(self, outcome):
+        report = _report(outcome)
+        report.wasxfail = "BUG-1"
+        assert pytest_report_teststatus(report, _config(markup=True)) is None
+
 
 @allure.epic("Framework")
 @allure.feature("Terminal status words")

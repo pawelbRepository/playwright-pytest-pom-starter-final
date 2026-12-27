@@ -42,11 +42,11 @@ więc obowiązuje w **każdym** oknie. `.env` jest w `.gitignore`, `.env.example
 .\.venv\Scripts\Activate.ps1
 ```
 
-Kontrola — ma wypisać ścieżkę do `.venv` i hasło widziane przez suitę:
+Kontrola — ma wypisać ścieżkę do `.venv` oraz to, czy suita widzi hasło (`True`):
 
 ```powershell
 (Get-Command python).Source
-python -c "import os; from dotenv import load_dotenv; load_dotenv('.env'); print('TEST_PASSWORD:', bool(os.environ.get('TEST_PASSWORD')))"
+python -c "import os; from dotenv import load_dotenv; load_dotenv('.env', encoding='utf-8-sig'); print('TEST_PASSWORD:', bool(os.environ.get('TEST_PASSWORD')))"
 ```
 
 Jeśli wolisz nie trzymać haseł w pliku, nadal działa eksport — i **ma pierwszeństwo** nad `.env`:
@@ -80,10 +80,9 @@ FW_MOJA_GALKA=x               # <- RuntimeError przy starcie: nieznana zmienna F
 W `environments.json` **pięć kluczy jest obowiązkowych** (`APP_URL`, `APP_VERSION`, `USER_EMAIL`,
 `USER_NAME`, `USER_PASSWORD`), trzy `ADMIN_*` są opcjonalne.
 
-> ⚠️ **Brakujący klucz krzyczy, nadmiarowy milczy.** `Environment` (`config/env_model.py`) ma
-> dokładnie osiem pól i czyta każde **po nazwie**. Dopisanie `"TENANT": "acme"` przejdzie
-> walidację i… przepadnie, bo nic tego nie czyta. Żeby nowy klucz działał, trzeba dodać pole
-> i linię w `from_dict` w `config/env_model.py` — sama edycja JSON-a nic nie daje.
+> ⚠️ **Nieznany klucz też jest błędem** (kod wyjścia 4), żeby literówka w `ADMIN_EMAIL` nie
+> pominęła po cichu testów admina. Nowy klucz wymaga pola w klasie `Environment`
+> w `config/env_model.py`. Klucz zaczynający się od `_` to komentarz.
 
 > ⚠️ **`APP_VERSION` musi się zgadzać co do znaku** — `"1.0"` albo `"2.0"`. To jedyne pole
 > sterujące deselekcją, którego `from_dict` nie sprawdza merytorycznie (jest zwykłym `str`), a deselekcja wersji
@@ -116,11 +115,12 @@ Get-ChildItem Env:FW_* ; Remove-Item Env:\FW_* -ErrorAction SilentlyContinue
 
 > Przebieg bez `TEST_PASSWORD` (ani w `.env`, ani w eksporcie) pomija **całą sesję**. Goły pytest
 > kończy to kodem **0** — wygląda jak sukces, nie wykonawszy niczego — więc framework podmienia
-> go na **4** (`USAGE_ERROR`) zawsze, gdy testy zostały zebrane, a żaden się nie wykonał, i
-> wypisuje w logu powód. Ten sam kod co pre-flight SUT-a: czwórka znaczy „źle uruchomione”,
-> jedynka „aplikacja zepsuta”. Na CI i tak nie polegaj na `.env` (jest gitignorowany, więc na
-> runnerze go nie ma): dawaj każdemu krokowi własny blok `env:` i sprawdzaj obecność sekretu
-> **przed** pytestem — guard jest siatką, nie zamiennikiem.
+> go na **4** (`USAGE_ERROR`) zawsze, gdy testy zostały zebrane, a żaden się nie wykonał, oraz
+> gdy choć jeden został pominięty z braku hasła, i wypisuje w logu powód. Ten sam kod co
+> pre-flight SUT-a: czwórka znaczy „źle uruchomione”, jedynka „aplikacja zepsuta”. Na CI i tak
+> nie polegaj na `.env` (jest gitignorowany, więc na runnerze go nie ma): dawaj każdemu krokowi
+> własny blok `env:` i sprawdzaj obecność sekretu **przed** pytestem — guard jest siatką, nie
+> zamiennikiem.
 
 Aplikacja (obie wersje naraz, osobne okno):
 
@@ -140,7 +140,8 @@ Najszybszy sprawdzian, czy zmiany w kodzie są zdrowe. Nie potrzebuje ani przegl
 pytest -m framework
 ```
 
-**Oczekiwane:** `727 passed, 1 skipped, 69 deselected` (liczba rośnie z każdym nowym testem frameworkowym).
+**Oczekiwane:** wszystkie `passed`, `1 skipped` (test wyłącznie dla systemów POSIX). Liczba testów
+rośnie z każdym nowym testem frameworkowym, więc nie jest tu zapisana.
 
 > Jeśli tu coś padnie, nie ma sensu iść dalej — problem jest w konfiguracji, nie w testach e2e.
 
@@ -152,17 +153,17 @@ pytest -m framework
 trzeba dołożyć drugi sygnał: marker albo ścieżkę.
 
 ```powershell
-pytest -k timeout -m framework      # 14 testów — marker jako opt-in
-pytest tests/unit -k timeout        # 12 testów — ścieżka jako opt-in
+pytest -k timeout -m framework      # marker jako opt-in
+pytest tests/unit -k timeout        # ścieżka jako opt-in: o kilka testów mniej
 pytest -k timeout                   # 0 — samo -k nie wystarcza
 ```
 
-> **Skąd różnica 14 vs 12.** Ścieżka `tests/unit` pomija strażników leżących bezpośrednio
+> **Skąd różnica.** Ścieżka `tests/unit` pomija strażników leżących bezpośrednio
 > w `tests/` — tutaj dwa testy z `test_named_timeout_tiers.py` (`-k` dopasowuje też nazwę modułu). Marker `framework` obejmuje jedno i drugie,
 > więc gdy nie masz pewności, gdzie test leży, użyj `-m framework`.
 
 > Przy ścieżce `-m framework` jest zbędne: `pytest tests/unit` i `pytest tests/unit -m framework`
-> zbierają tyle samo (679). Ścieżka sama w sobie jest opt-inem.
+> zbierają tyle samo. Ścieżka sama w sobie jest opt-inem.
 
 ### KROK 2 — smoke v1
 
@@ -170,11 +171,7 @@ pytest -k timeout                   # 0 — samo -k nie wystarcza
 pytest -m smoke --env=shopmock_v1
 ```
 
-**Oczekiwane:** `11 passed, 1 failed` (12 zebranych z 797); po usunięciu kanarka — `12 passed`.
-
-> ⚠️ Z **zasianym kanarkiem v1** ten przebieg daje **11 passed, 1 failed** — pada
-> `test_customer_can_complete_checkout` z `Locator.inner_text: Timeout 5000ms`.
-> Aplikacja jest sprawna, to celowy defekt. Zobacz sekcję 6.
+**Oczekiwane:** `12 passed`.
 
 ### KROK 3 — smoke v2
 
@@ -182,19 +179,17 @@ pytest -m smoke --env=shopmock_v1
 pytest -m smoke --env=shopmock_v2
 ```
 
-**Oczekiwane:** `21 passed`. Kanarek v1 nie dotyka v2 (override v2 ma poprawny selektor),
-a kanarek v2 ma marker `regression`, więc do smoke'a nie wchodzi. Obie widać dopiero na
-pełnych przebiegach — sekcja 6.
+**Oczekiwane:** `21 passed`.
 
 ### Podsumowanie
 
 | Krok | Komenda | Oczekiwane |
 |---|---|---|
-| 1 | `pytest -m framework` | 727 passed, 1 skipped, 69 deselected |
-| 2 | `pytest -m smoke --env=shopmock_v1` | 11 passed, 1 failed (kanarek v1) |
+| 1 | `pytest -m framework` | wszystkie passed, 1 skipped |
+| 2 | `pytest -m smoke --env=shopmock_v1` | 12 passed |
 | 3 | `pytest -m smoke --env=shopmock_v2` | 21 passed |
 
-> Pełne przebiegi obu wersji pokazują po jednej zasianej awarii — patrz sekcja 6.
+> Pełne przebiegi obu wersji też są zielone. Celowo zepsute testy są w osobnym pliku — patrz sekcja 6.
 
 ---
 
@@ -209,7 +204,7 @@ pełnych przebiegach — sekcja 6.
 pytest -m destructive --env=shopmock_v2
 ```
 
-**Oczekiwane:** `27 passed`. Bez `-n` — to jest cały sens fazy 1.
+**Oczekiwane:** `31 passed`. Bez `-n` — to jest cały sens fazy 1.
 
 ### Faza 2 — reszta, 3 wątki
 
@@ -217,9 +212,7 @@ pytest -m destructive --env=shopmock_v2
 pytest -m "not destructive" -n 3 --env=shopmock_v2
 ```
 
-**Oczekiwane:** `41 passed, 1 failed` — 42 testy e2e rozłożone na 3 workery, a ta
-jedna porażka to **zasiany kanarek v2** (`test_seeded_reviews_are_visible`), który ma marker
-`regression`, więc wchodzi dopiero tutaj. Szczegóły w sekcji 6.
+**Oczekiwane:** `45 passed` — 45 testów e2e rozłożonych na 3 workery.
 
 > Gdyby przewodnik obiecywał tu grubo ponad setkę: to była liczba sprzed przejścia testów
 > frameworkowych na opt-in. Dziś `-m "not destructive"` **nie** wciąga suity frameworkowej —
@@ -320,11 +313,8 @@ pytest --env=shopmock_v1
 pytest --env=shopmock_v2
 ```
 
-**Oczekiwane:** v1 — `35 zebranych z 797`; v2 — `69 zebranych z 797`.
+**Oczekiwane:** v1 — `40 passed`; v2 — `76 passed`.
 Różnica to testy oznaczone `v2`, deselekcjonowane na v1.
-
-> **Każda wersja pokaże `1 failed`** — po jednym zasianym kanarku, i to innego rodzaju:
-> v1 wywala się na timeoucie lokatora, v2 na `assert 3 == 2`. Szczegóły w sekcji 6.
 
 ### 4.4. Szybka awaria, gdy aplikacja nie działa
 
@@ -409,7 +399,11 @@ $env:FW_USE_BROWSER_PROFILE = 'true'
 pytest -m smoke --env=shopmock_v2
 ```
 
-**Oczekiwane:** `21 passed`. Testy i tak się logują — to sprawdza, że profil niczego nie psuje.
+**Oczekiwane:** `21 passed`. Test korzysta z sesji z profilu, jeśli należy do jego klienta,
+a w pozostałych przypadkach loguje się sam. To sprawdza, że profil niczego nie psuje.
+
+> Testy, które logują kogoś innego albo zakładają konto, wylogowują przy tym profil.
+> Zanim wrócisz do A3, zaloguj się jeszcze raz (A2).
 
 **A6. Osobny profil na workera**
 
@@ -432,8 +426,9 @@ Remove-Item Env:\FW_USE_BROWSER_PROFILE
 
 > Przy trwałym profilu Chromium framework **kasuje pliki sesji** (`Current Session`,
 > `Current Tabs`, `Sessions\`) i dopisuje preferencje wyciszające bąbelki „Zapisać hasło?”.
-> Ciasteczka, Local Storage i zapamiętany wybór certyfikatu zostają nietknięte — dlatego
-> sesja przeżywa, a okno „Przywrócić karty?” nie przechwytuje kliknięć.
+> Ciasteczka, Local Storage i zapamiętany wybór certyfikatu zostają przy starcie nietknięte —
+> dlatego sesja przeżywa, a okno „Przywrócić karty?” nie przechwytuje kliknięć. Ciasteczka samej
+> aplikacji kasuje dopiero test, który potrzebuje formularza logowania (patrz A5).
 
 ### FLOW B — wstrzykiwanie sesji
 
@@ -529,26 +524,20 @@ Remove-Item Env:\FW_USE_STORAGE_STATE
 
 ## 6. Zasiane defekty (kanarki)
 
-W repo siedzą **dwa celowe defekty**, po jednym na wersję aplikacji. To **nie są błędy do
-zgłoszenia** — istnieją po to, żeby nowa osoba zobaczyła oba kształty awarii UI już
-pierwszego dnia, i żeby suita udowodniła, że nadal je łapie.
-
-| Wersja | Gdzie | Który test pada | Jak wygląda awaria |
-|---|---|---|---|
-| **v1** | `pages/order_confirmation_page.py::_order_total` — selektor `#order-total_broken_intentionally`, a szablon renderuje `id="order-total"` | `test_checkout.py::test_customer_can_complete_checkout` | `Locator.inner_text: Timeout 5000ms exceeded` + call log z nazwą selektora |
-| **v2** | `pages/versions/v2/product_page.py::get_review_count` — zwraca `count() + 1` | `test_v2_reviews.py::test_seeded_reviews_are_visible` | `assert 3 == 2` — zwykłe expected vs actual, bez timeoutu |
-
-Spodziewane wyniki, dopóki tam są:
+Plik `tests/demo_seeded_defects.py` zawiera **dwa testy, które padają celowo**, po jednym na
+wersję aplikacji. Istnieją po to, żeby nowa osoba zobaczyła oba kształty awarii UI już
+pierwszego dnia. Nazwa pliku nie pasuje do `test_*.py`, więc zwykły przebieg go nie zbiera
+i wszystkie suity są zielone. Żeby je zobaczyć, podaj plik wprost:
 
 ```powershell
-pytest --env=shopmock_v1     # 34 passed, 1 failed
-pytest --env=shopmock_v2     # 68 passed, 1 failed
-pytest -m framework          # wszystkie passed, 1 skipped  (bez przeglądarki, nietknięte)
+pytest tests/demo_seeded_defects.py --env=shopmock_v1   # 1 failed: selektor
+pytest tests/demo_seeded_defects.py --env=shopmock_v2   # 1 failed: zła wartość
 ```
 
-Znajdziesz oba przez `Select-String -Path pages\*.py,pages\versions\v2\*.py -Pattern _intentionally`
-(albo `grep -rn "_intentionally" pages/`) — każdy ma przy sobie komentarz
-wyjaśniający. Usuwa się je jednolinijkowo: przywrócić `#order-total` i skasować `+ 1`.
+| Wersja | Co demo psuje (tylko na czas swojego przebiegu) | Jak wygląda awaria |
+|---|---|---|
+| **v1** | `OrderConfirmationPage._order_total` dostaje selektor `#order-total_broken_intentionally`, a szablon renderuje `id="order-total"` | `Locator.inner_text: Timeout 5000ms exceeded` + call log z nazwą selektora |
+| **v2** | `V2ProductPage.get_review_count` zwraca o jeden więcej, niż jest kart | `assert 3 == 2` — zwykłe expected vs actual, bez timeoutu |
 
 ### Dlaczego dwie, i dlaczego różne
 
@@ -565,15 +554,13 @@ Sięgnięcie po złą diagnozę to typowa strata czasu — dlatego są obie, a n
 
 ### Dwie dodatkowe lekcje
 
-**Kanarek v1 jest niewidoczny na v2.** `V2OrderConfirmationPage` nadpisuje `_order_total`
-poprawnym `[data-testid='order-total']`, więc `--env=shopmock_v2` go nie odczuwa. Override
+**Defekt v1 byłby niewidoczny na v2.** `V2OrderConfirmationPage` nadpisuje `_order_total`
+poprawnym `[data-testid='order-total']`, więc zepsuty getter bazowy niczego tam nie zmienia. Override
 wersji **całkowicie maskuje** defekt w klasie bazowej — warto o tym wiedzieć, zanim ktoś
 uzna, że „na v2 działa, więc page object jest w porządku”.
 
-**Kanarek v2 jest niewidoczny dla asercji względnej.** `get_review_count` wołają dwa testy.
-Ten z asercją bezwzględną (`== 2`) pada. Ten z asercją względną (`== count_before + 1`)
-czyta tę samą zawyżoną liczbę po obu stronach, błąd się skraca i test **zostaje zielony**,
-choć page object jest zepsuty. To konkretny argument za dokładnym licznikiem — i komentarz
-przy `get_review_count` dokładnie to wyjaśnia.
+**Defekt v2 byłby niewidoczny dla asercji względnej.** Asercja bezwzględna (`== 2`) go wykrywa.
+Względna (`== count_before + 1`) czyta tę samą zawyżoną liczbę po obu stronach, błąd się skraca
+i test **zostaje zielony**, choć page object jest zepsuty. To konkretny argument za dokładnym licznikiem.
 
 Pełny opis: [README — Seeded defects](README.md#seeded-defects-teaching-canaries).

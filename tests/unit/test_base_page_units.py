@@ -10,6 +10,10 @@ import pytest
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from core.base_page import BasePage, NavigationHTTPError
+from core.page_factory import PageFactory
+from utils import screenshot
+from utils.screenshot import attach_page_source
+from utils.secret import Secret
 
 
 @allure.epic("Framework")
@@ -432,7 +436,7 @@ class TestNavigateToAndWaitHandlesRootPath:
     def test_trailing_slash_in_PATH_lands(self, url):
         # `AdminDashboardPage.PATH = "/admin/"` ships with a trailing slash, so
         # the EXPECTED side of the comparison must be normalised too.  The first
-        # attempt to verify this mutated `_norm(self.PATH)` to
+        # attempt to verify this mutated the normalising of PATH to
         # `self.PATH.rstrip("/")`, which only removes the `or "/"` half — the
         # root-path tests below caught that and the trailing-slash half stayed
         # unpinned.  `expected = self.PATH` (no normalisation at all) survived
@@ -483,6 +487,56 @@ class TestNavigateToAndWaitHandlesRootPath:
         page = self._page_at("http://sut/catalog/")
         _Page(page).navigate_to_and_wait("http://sut")
         page.wait_for_url.assert_not_called()
+
+
+@allure.epic("Framework")
+@allure.feature("BasePage: an address with a path or a hash route")
+class TestNavigateToAndWaitOutsideTheRoot:
+    """``APP_URL`` may carry a path (``https://host/app``) and ``PATH`` a ``#/route``.
+
+    The browser's path was compared with ``PATH`` alone, so neither could ever land.
+    """
+
+    @staticmethod
+    def _open(app_url: str, path: str, landed_on: str) -> MagicMock:
+        class _Page(BasePage):
+            __skip_is_page_loaded_check__ = True
+            PATH = path
+
+            def wait_until_loaded(self):
+                return self
+
+        page = MagicMock()
+        page.url = landed_on
+        page.goto.return_value.status = 200
+        page.wait_for_url.side_effect = PlaywrightTimeoutError("timeout")
+        _Page(page).navigate_to_and_wait(app_url)
+        return page
+
+    @allure.story("The right page lands at once")
+    @pytest.mark.regression
+    @pytest.mark.parametrize(("app_url", "path", "landed_on"), [
+        ("http://sut/app", "/tasks", "http://sut/app/tasks"),
+        ("http://sut/app/", "/tasks", "http://sut/app/tasks/?page=1"),
+        ("http://sut/app", "/", "http://sut/app/"),
+        ("http://sut", "/tasks?tab=open", "http://sut/tasks?tab=open"),
+        ("http://sut/app", "/#/tasks", "http://sut/app/#/tasks?page=1"),
+        ("http://sut", "/zg\u0142oszenia", "http://sut/zg%C5%82oszenia"),
+        ("http://sut", "/#/zg\u0142oszenia", "http://sut/#/zg%C5%82oszenia/"),
+    ])
+    def test_lands(self, app_url, path, landed_on):
+        self._open(app_url, path, landed_on).wait_for_url.assert_not_called()
+
+    @allure.story("A redirect is still noticed, and named")
+    @pytest.mark.regression
+    @pytest.mark.parametrize(("app_url", "path", "landed_on", "message"), [
+        ("http://sut/app", "/tasks", "http://sut/app/login", "landed on '/app/login', expected '/app/tasks'"),
+        ("http://sut/app", "/tasks", "http://sut/tasks", "landed on '/tasks', expected '/app/tasks'"),
+        ("http://sut", "/#/tasks", "http://sut/#/login", "landed on '/#/login', expected '/#/tasks'"),
+    ])
+    def test_mis_landing(self, app_url, path, landed_on, message):
+        with pytest.raises(RuntimeError, match=message):
+            self._open(app_url, path, landed_on)
 
 
 @allure.epic("Framework")
@@ -555,6 +609,89 @@ class TestCloseCurrentWindowAndSwitch:
 
 
 @allure.epic("Framework")
+@allure.feature("BasePage: helpers no example page has to use")
+class TestNativeHelpers:
+    """Once the example pages are gone, nothing else runs these."""
+
+    @staticmethod
+    def _page_with_a_dialog(dialog):
+        """A page on which ``page.show()`` opens *dialog* for whoever listens."""
+        page, handlers = MagicMock(), []
+        page.on.side_effect = lambda _event, handler: handlers.append(handler)
+        page.remove_listener.side_effect = lambda _event, handler: handlers.remove(handler)
+        page.show.side_effect = lambda: [handler(dialog) for handler in handlers] and "done"
+        return page, handlers
+
+    @pytest.mark.regression
+    @pytest.mark.parametrize(("helper", "kwargs", "called", "with_args"), [
+        ("expect_dialog_accept", {}, "accept", ()),
+        ("expect_dialog_accept", {"prompt_input": "yes"}, "accept", ("yes",)),
+        ("expect_dialog_dismiss", {}, "dismiss", ()),
+    ])
+    def test_a_dialog_is_answered_and_read(self, helper, kwargs, called, with_args):
+        dialog = MagicMock(message="Delete it?")
+        page, handlers = self._page_with_a_dialog(dialog)
+
+        assert getattr(BasePage(page), helper)(page.show, **kwargs) == ("done", "Delete it?")
+
+        getattr(dialog, called).assert_called_once_with(*with_args)
+        getattr(dialog, {"accept": "dismiss", "dismiss": "accept"}[called]).assert_not_called()
+        assert handlers == [], "the handler would answer the next dialog too"
+
+    @pytest.mark.regression
+    @pytest.mark.parametrize("helper", ["expect_dialog_accept", "expect_dialog_dismiss"])
+    def test_a_failed_action_leaves_no_dialog_handler(self, helper):
+        page, handlers = self._page_with_a_dialog(MagicMock())
+        with pytest.raises(ZeroDivisionError):
+            getattr(BasePage(page), helper)(lambda: 1 / 0)
+        assert handlers == []
+
+    @pytest.mark.regression
+    def test_refresh_reloads(self):
+        page = MagicMock()
+        BasePage(page).refresh()
+        page.reload.assert_called_once_with(wait_until="domcontentloaded")
+
+    @pytest.mark.regression
+    @pytest.mark.parametrize(("helper", "state"), [
+        ("wait_for_page_load", "load"), ("wait_for_network_idle", "networkidle"),
+    ])
+    def test_a_page_wait_names_its_state_and_its_tier(self, helper, state):
+        page = MagicMock()
+        base = BasePage(page)
+        getattr(base, helper)()
+        page.wait_for_load_state.assert_called_once_with(state, timeout=base.page_load_timeout_ms)
+
+    @pytest.mark.regression
+    def test_windows_are_counted_and_a_missing_one_is_reported(self):
+        page = MagicMock()
+        page.context.pages = [page, MagicMock()]
+        base = BasePage(page)
+        assert base.window_count == 2
+        with pytest.raises(IndexError, match="open windows: 2"):
+            base.switch_to_window(2)
+
+    @pytest.mark.regression
+    def test_navigate_to_without_a_path_says_so(self):
+        page = MagicMock()
+        with pytest.raises(RuntimeError, match="has no PATH"):
+            BasePage(page).navigate_to("http://sut")
+        page.goto.assert_not_called()
+
+    @pytest.mark.regression
+    def test_the_factory_hands_everything_to_the_page(self):
+        class _Page(BasePage):
+            def __init__(self, page, timeout=None, *, row=None):
+                super().__init__(page, timeout)
+                self.row = row
+
+        built = PageFactory.create(_Page, MagicMock(), timeout=7, row=3)
+        assert (built._timeout, built.row) == (7, 3)
+        with pytest.raises(TypeError, match="AppVersion"):
+            PageFactory.create(_Page, MagicMock(), version="v2")
+
+
+@allure.epic("Framework")
 @allure.feature("Failure artifacts")
 class TestCollectArtifactPages:
     @allure.story("collect_artifact_pages returns every open page across contexts")
@@ -580,3 +717,38 @@ class TestCollectArtifactPages:
         broken = MagicMock()
         type(broken).context = property(lambda self: (_ for _ in ()).throw(RuntimeError))
         assert collect_artifact_pages(broken) == [broken]
+
+
+@allure.epic("Framework")
+@allure.feature("Failure artifacts")
+class TestSecretsInTheArtifacts:
+    @allure.story("The attached page source and console do not hold a typed password")
+    @pytest.mark.regression
+    def test_attachments_hide_a_secret(self, monkeypatch):
+        attached = []
+        monkeypatch.setattr(screenshot.allure, "attach", lambda body, **_kwargs: attached.append(body))
+        Secret('p&"ss1')
+        page = MagicMock()
+        page.content.return_value = '<input type="password" value="p&amp;&quot;ss1">'
+        monkeypatch.setitem(screenshot._CONSOLE_BUFFERS, page, ["[ERROR] GET /login?password=p%26%22ss1"])
+
+        screenshot.attach_page_source(page)
+        screenshot.attach_browser_logs(page)
+
+        assert attached == ['<input type="password" value="****">', "[ERROR] GET /login?password=****"]
+
+
+@allure.epic("Framework")
+@allure.feature("Failure artifacts")
+class TestPageSourceOfAFrozenPage:
+    @allure.story("A page that no longer answers is not asked for its HTML")
+    @pytest.mark.regression
+    def test_content_is_not_requested(self):
+        # ``page.content()`` has no timeout: on a frozen page it would hold up the
+        # whole run, from inside the failure hook.
+        page = MagicMock()
+        page.wait_for_selector.side_effect = TimeoutError("Timeout 5000ms exceeded.")
+
+        attach_page_source(page)  # must not raise either
+
+        page.content.assert_not_called()

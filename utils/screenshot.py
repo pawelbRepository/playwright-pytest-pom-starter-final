@@ -4,11 +4,10 @@ Most of what lives here fires only on a red test (screenshot, page source,
 console logs, trace).  :func:`attach_allure_environment` is the exception: it
 writes ``environment.properties`` once per session, green runs included.
 
-Playwright has no equivalent of Selenium's ``driver.get_log("browser")``;
-console messages must be collected by subscribing to the ``console`` /
-``pageerror`` events.  We register one buffer per ``Page`` (keyed by a
-``WeakKeyDictionary`` so a closed page's buffer is collected automatically)
-and the failure hook flushes that buffer into the Allure attachment.
+The test's page gets a live console buffer: Playwright itself keeps only the last
+200 messages, and none once the page is closed.  One buffer per ``Page``, keyed by
+a ``WeakKeyDictionary`` so a closed page's buffer is collected automatically.  Any
+other tab is asked for what Playwright kept, and every tab for its failed requests.
 
 Setup happens in ``tests/conftest.py``: the ``page`` fixture calls
 :func:`setup_console_logging` once per test, and the failure hook calls
@@ -20,8 +19,11 @@ import logging
 import weakref
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 import allure
+
+from utils.secret import hide_secrets
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -38,6 +40,10 @@ logger = logging.getLogger(__name__)
 _CONSOLE_BUFFERS: "weakref.WeakKeyDictionary[Page, list[str]]" = (
     weakref.WeakKeyDictionary()
 )
+
+
+def _ignore(_event) -> None:
+    """A listener that only has to exist; see :func:`setup_console_logging`."""
 
 
 def setup_console_logging(page: "Page") -> None:
@@ -74,6 +80,9 @@ def setup_console_logging(page: "Page") -> None:
 
     page.on("console", on_console)
     page.on("pageerror", on_pageerror)
+    # Playwright fills ``request.failure`` only while someone listens; on the
+    # context, so that a second tab is covered too.
+    page.context.on("requestfailed", _ignore)
 
 
 def attach_screenshot(page: "Page", name: str = "screenshot") -> None:
@@ -90,10 +99,16 @@ def attach_screenshot(page: "Page", name: str = "screenshot") -> None:
 
 
 def attach_page_source(page: "Page", name: str = "page_source") -> None:
-    """Attach current page HTML to the Allure report."""
+    """Attach current page HTML to the Allure report, without the secrets typed into it.
+
+    React copies what a field holds to its ``value`` attribute, a password too.
+    """
     try:
+        # ``content()`` has no timeout and would block for as long as a frozen page
+        # does; this wait has one, and returns at once on a healthy page.
+        page.wait_for_selector("html", state="attached")
         allure.attach(
-            page.content(),
+            hide_secrets(page.content()),
             name=name,
             attachment_type=allure.attachment_type.HTML,
         )
@@ -101,18 +116,53 @@ def attach_page_source(page: "Page", name: str = "page_source") -> None:
         logger.warning("Failed to capture page source", exc_info=True)
 
 
-def attach_browser_logs(page: "Page", name: str = "browser_console") -> None:
-    """Attach captured console + pageerror messages to the Allure report.
+def _console_of(page: "Page") -> list[str]:
+    """Our buffer for the test's page, Playwright's own record for any other tab."""
+    if page in _CONSOLE_BUFFERS:
+        return list(_CONSOLE_BUFFERS[page])
+    return [
+        *(f"[{msg.type.upper()}] {msg.text}" for msg in page.console_messages()),
+        *(f"[PAGEERROR] {err}" for err in page.page_errors()),
+    ]
 
-    Reads from the buffer populated by :func:`setup_console_logging` —
-    when the buffer is empty (page never produced any messages) the
-    attachment is skipped.  Idempotent draining: callable multiple times
-    per test if both a setup and a call hook fail.
+
+def _failed_requests(page: "Page") -> list[str]:
+    """The requests among the page's last 100 that failed or got no answer.
+
+    The address goes without its query, fragment and user info: tokens live there.
+    ``request.response()`` is not used, because it waits for the answer.
     """
-    buffer = _CONSOLE_BUFFERS.get(page)
+    lines = []
+    for request in page.requests():
+        url, response = urlsplit(request.url), request.existing_response
+        if request.failure:
+            outcome = request.failure
+        elif response is None:
+            outcome = "NO ANSWER"
+        elif response.status >= 400:
+            outcome = f"HTTP {response.status}"
+        else:
+            continue
+        host = url.netloc.rpartition("@")[2]
+        lines.append(f"[{outcome}] {request.method} {url.scheme}://{host}{url.path}")
+    return lines
+
+
+def attach_browser_logs(page: "Page", name: str = "browser_console") -> None:
+    """Attach the page's console, uncaught errors and failed requests to Allure.
+
+    Nothing to say, no attachment.  Reading leaves the buffer as it is, so a second
+    failing phase of the same test attaches it again.
+    """
+    buffer: list[str] = []
+    for read in (_console_of, _failed_requests):
+        try:
+            buffer += read(page)
+        except Exception as exc:  # a closed page keeps only our buffer
+            logger.info("%s: %s", read.__name__, str(exc).partition("\n")[0])
     if not buffer:
         return
-    text = "\n".join(buffer)
+    text = hide_secrets("\n".join(buffer))
     try:
         allure.attach(text, name=name, attachment_type=allure.attachment_type.TEXT)
     except Exception:

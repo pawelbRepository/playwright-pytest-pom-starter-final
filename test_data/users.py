@@ -5,8 +5,8 @@ Email + name are deterministic (defined in ``mock_app/v1/seed.py`` and
 the ``TEST_PASSWORD`` / ``TEST_ADMIN_PASSWORD`` environment variables
 via the ``env`` fixture — never hardcode them here.
 
-These constants are convenience aliases for human-readable assertions
-("``assert page.user_full_name() == CUSTOMER_FULL_NAME``") so tests
+These constants keep assertions readable
+(``assert navbar.get_signed_in_username() == CUSTOMER_JANE.full_name``), so tests
 don't have to dig into the env fixture for the same string.
 """
 from __future__ import annotations

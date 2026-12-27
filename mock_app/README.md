@@ -58,7 +58,8 @@ the users page) stops the script with a traceback instead, still with a
 non-zero exit. They do not need pytest — just `requests`. They write to the
 database, so do not run them during a pytest run on the same version:
 
-- `smoke_v1.py` places an order as John and creates and deletes products;
+- `smoke_v1.py` places an order as John, renames him and back, and creates and
+  deletes products;
 - `smoke_v2.py` places orders as John, blocks and unblocks Jane, changes her
   password and back, adds wishlist entries and a review, creates and deletes
   categories, and leaves one Wireless Mouse in Jane's cart.
@@ -116,7 +117,7 @@ destructive test left an entity in a state the next run won't tolerate
 ## Known defects (not seeded)
 
 Real app behaviour, reproduced in a browser on 2026-11-25 — unlike the two
-seeded canaries, which live in the page objects. They are left in place: the
+seeded canaries, which live in `tests/demo_seeded_defects.py`. They are left in place: the
 `bug-report` skill uses them as real material, and no test depends on them.
 
 | Version | Where | What happens | Status |

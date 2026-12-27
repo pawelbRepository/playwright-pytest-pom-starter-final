@@ -90,13 +90,6 @@ class V2AdminUsersPage(AdminUsersPage):
     def toggle_block_for(self, email: str) -> "V2AdminUsersPage":
         """Click the Block/Unblock button for *email*.
 
-        The ``expect`` at the end is NOT what pins the refresh: ``_title`` renders
-        identically before and after the same-URL POST-redirect, so it is
-        satisfiable against the pre-navigation document.  ``click()``'s implicit
-        navigation wait is what synchronises this; the assertion is a cheap "the
-        page still renders" anchor.  Same shape, and same caveat, as
-        ``AdminProductsPage.click_delete_for``.
-
         Scrolls the row into view before clicking — the users table grows
         unbounded across runs (every ``unique_email`` registration test
         appends a row), so the seeded Jane/customer rows can drift below
@@ -105,6 +98,6 @@ class V2AdminUsersPage(AdminUsersPage):
         """
         toggle_btn = self._row_toggle_block_btn_for(email)
         toggle_btn.scroll_into_view_if_needed()
-        toggle_btn.click()
+        self._click_and_load(toggle_btn)
         expect(self._title).to_be_visible()
         return self

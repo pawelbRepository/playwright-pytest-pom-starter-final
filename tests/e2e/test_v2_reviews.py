@@ -31,16 +31,8 @@ class TestV2Reviews:
         catalog = AuthWorkflow(page).login_with_credentials(
             v2_env, CUSTOMER_JANE.email, v2_env.user_password,
         )
-        # Jane is the ONE seeded account test_v2_user_block.py blocks and
-        # unblocks.  If a previous run crashed between those two toggles she is
-        # still blocked, this sign-in silently stays on /login, and the failure
-        # then surfaces further down — on ``has_reviews()`` or on the exact
-        # review-count assertion — pointing at the review seed rather than at the
-        # leftover block.  Assert the landing so the diagnosis matches the cause.
-        assert catalog.is_page_loaded(), (
-            f"{CUSTOMER_JANE.email} did not reach the catalog — she may be left "
-            f"blocked by an interrupted test_v2_user_block run"
-        )
+        # If this sign-in fails with "This account has been blocked", an interrupted
+        # test_v2_user_block.py left Jane blocked: unblock her or re-run that module.
         product = catalog.open_product_by_sku(SKU_WIRELESS_MOUSE)
 
         assert product.is_page_loaded()
@@ -101,9 +93,10 @@ class TestV2Reviews:
         count_before = product.get_review_count()
 
         with allure.step("Submit the review"):
+            title = f"Review by {fresh_email}"  # unique: earlier reviews stay in the DB
             product.submit_review(
-                rating=5,
-                title="Solid keyboard",
+                rating=3,  # not 5, which the form starts with
+                title=title,
                 body="Tactile, quiet enough, RGB looks good.",
             )
 
@@ -111,3 +104,4 @@ class TestV2Reviews:
             "Already-reviewed marker must appear after a successful submit"
         )
         assert product.get_review_count() == count_before + 1
+        assert product.get_review(title) == (3, "Tactile, quiet enough, RGB looks good.")

@@ -62,7 +62,7 @@ class Settings(BaseSettings):
     # Default targets the current SUT (ShopMock v1, semantic-id markup).  Per-env
     # configs in ``config/environments.json`` override to V2 (data-testid markup,
     # multi-step checkout, categories/coupons/reviews/wishlist) via ``APP_VERSION``.
-    app_version: AppVersion = AppVersion.V1
+    app_version: AppVersion = next(iter(AppVersion))   # the first one listed
 
     # Which ``config/environments.json`` entry this run targets.  Filled by the
     # ``settings`` fixture from ``--env``, exactly like ``app_version`` is
@@ -154,7 +154,8 @@ class Settings(BaseSettings):
 
     use_storage_state: bool = False
     # A Playwright storage_state JSON captured with
-    # ``playwright codegen <url> --save-storage=auth.json``.
+    # ``playwright codegen <url> --save-storage=auth.json``.  A relative path is
+    # looked up in the repository root; see ``storage_state_file()``.
     storage_state: str = "auth.json"
 
     # Where a page object keeps a file the SUT handed it (an export).  Relative
@@ -224,8 +225,9 @@ class Settings(BaseSettings):
     # via ``expect(x).to_be_visible(timeout=...)``; a page object's ctor
     # ``timeout=`` no longer touches it (actions only).
     assertion_timeout: float = 30.0
-    # ``page.goto`` / ``page.wait_for_load_state`` upper bound, plus the
-    # post-navigation readiness wait and cross-page redirects.
+    # Upper bound for everything that loads a document: ``goto``, a click through
+    # ``BasePage._click_and_load``, ``wait_for_url``, ``wait_for_load_state``.  The
+    # readiness wait that follows (an ``expect``) runs on ``assertion_timeout``.
     page_load_timeout: float = 30.0
 
     # Browser size.  In HEADLESS this is the fixed context viewport (and the
@@ -235,6 +237,12 @@ class Settings(BaseSettings):
     # ``infrastructure/browser_manager.py``.
     window_width: int = Field(default=1920, gt=0)
     window_height: int = Field(default=1080, gt=0)
+
+    # What the page takes for the user's language and time zone, e.g. ``pl-PL`` and
+    # ``Europe/Warsaw``.  Empty = the browser's own answer, which differs between
+    # machines and even between headed and headless.
+    locale: str = ""
+    timezone: str = ""
 
     # Video resolution, INDEPENDENT of the window above.  0 = inherit the window
     # size, which is the historical behaviour and stays the default.
@@ -288,7 +296,8 @@ class Settings(BaseSettings):
     # ``_PERSONAL`` in action_logging.py).  OFF by default (user decision 2026-07-23):
     # this framework targets TEST rigs whose "personal" data is fabricated seed
     # data, and masking it (``Fill [last name] … = '****'``) destroys the log's
-    # diagnostic value.  Flip on for any environment carrying real customer data.
+    # diagnostic value.  Flip on for any environment carrying real customer data;
+    # it covers the log only, see README ("Privacy note") for the rest.
     mask_personal_data: bool = False
     # Whether the read/query trail ALSO lands in the Allure report as steps
     # ("Visible? [x]" / "Count [rows]" / "Read text [cell]" — the readiness
@@ -473,6 +482,14 @@ class Settings(BaseSettings):
             target = target / self.env_name.strip()
         return target if target.is_absolute() else repo_root / target
 
+    def storage_state_file(self, repo_root: "Path") -> "Path":
+        """Absolute path of the session JSON.
+
+        Same relative-path rule as :meth:`profile_dir`: *repo_root*, never the
+        current working directory.
+        """
+        return repo_root / (self.storage_state.strip() or "auth.json")
+
     def client_certificates(self) -> list[dict] | None:
         """Playwright ``client_certificates`` for the SSO origin, or ``None``.
 
@@ -543,8 +560,12 @@ class Settings(BaseSettings):
             "page_load_timeout",
         )
         for name in tiers:
-            if getattr(self, name) <= 0:
-                raise ValueError(f"{name} must be > 0 (got {getattr(self, name)})")
+            # Written as one range so that ``nan`` fails it too.  The upper bound
+            # catches milliseconds: FW_DEFAULT_TIMEOUT=5000 would wait 83 minutes.
+            if not 0 < getattr(self, name) <= 600:
+                raise ValueError(
+                    f"{name} must be > 0 and at most 600 SECONDS (got {getattr(self, name)})"
+                )
 
         # Tier ordering: a probe must be the shortest and nothing waits longer
         # than a page load.  A violation means the tiers no longer mean what

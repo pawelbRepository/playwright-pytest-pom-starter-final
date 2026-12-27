@@ -9,6 +9,13 @@
 #
 # Static and browser-free on purpose: no ShopMock app and no browser are needed.
 # The e2e suite is a separate, deliberate run (RUNNING.md).
+#
+# Step 4, the framework tests, takes most of the time.  To leave it out:
+#   once per clone: git config alias.commit-skiptests '-c hooks.skipFrameworkTests=true commit'
+#   in one commit:  git commit-skiptests -m "..."
+#   in every one:   git config hooks.skipFrameworkTests true
+#                   (back on: git config --unset hooks.skipFrameworkTests)
+# Then run `pytest -m framework` yourself before you push.
 set -e
 cd "$(git rev-parse --show-toplevel)"
 
@@ -78,6 +85,11 @@ if ! "$PYTHON" -m pytest --collect-only -q -p no:cacheprovider >"$COLLECT_LOG" 2
 fi
 rm -f "$COLLECT_LOG"
 
+if [ "$(git config --bool hooks.skipFrameworkTests || true)" = "true" ]; then
+  echo "[pre-commit] 4/4 framework tests SKIPPED (hooks.skipFrameworkTests is on)."
+  echo "[pre-commit] checks 1-3 passed. Before you push: pytest -m framework"
+  exit 0
+fi
 echo "[pre-commit] 4/4 framework tests (guards + unit)..."
 # `-m framework`, not a hand-written file list: the marker is applied by
 # location, so a guard added tomorrow is covered the day it lands.

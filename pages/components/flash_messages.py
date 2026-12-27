@@ -55,6 +55,10 @@ class FlashMessages(BasePage):
     def get_success_text(self) -> str:
         return self._success.first.inner_text().strip()
 
+    def wait_for_any(self, timeout: float | None = None) -> None:
+        """Web-first wait for a flash of any kind."""
+        self._any.first.wait_for(state="visible", timeout=self._ms(timeout))
+
     def wait_for_success(self, timeout: float | None = None) -> None:
         """Web-first wait for a success flash (server-rendered on response)."""
         self._success.first.wait_for(state="visible", timeout=self._ms(timeout))

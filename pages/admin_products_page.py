@@ -132,7 +132,7 @@ class AdminProductsPage(BasePage):
     def click_new_product(self) -> "AdminProductFormPage":
         from pages.admin_product_form_page import AdminProductFormPage
 
-        self._new_button.click()
+        self._click_and_load(self._new_button)
         form = PageFactory.create(AdminProductFormPage, self.page)
         # Form has no static PATH (new/edit share a template); sync on its
         # SKU field via web-first expect instead of wait_for_url.
@@ -146,51 +146,22 @@ class AdminProductsPage(BasePage):
         # scroll the row into view so the footer doesn't intercept the click.
         edit_btn = self._row_for_sku(sku).locator(self._row_edit_button_css)
         edit_btn.scroll_into_view_if_needed()
-        edit_btn.click()
+        self._click_and_load(edit_btn)
         form = PageFactory.create(AdminProductFormPage, self.page)
         # Form has no static PATH; sync on its SKU field.
         return form.wait_until_loaded()
 
     @allure.step("Click Delete for SKU")
     def click_delete_for(self, sku: str) -> "AdminProductsPage":
-        """Click Delete — auto-accepts the ``window.confirm()`` dialog.
+        """Click Delete, accept the browser's "are you sure?" and wait for the list.
 
-        The template wraps the Delete form in ``onsubmit="return confirm(...)"``.
-        Playwright's idiomatic answer is ``page.once("dialog", d.accept)`` but
-        the template confirm fires *during* form submit, before navigation —
-        overriding window.confirm in-page short-circuits the prompt without
-        any timing assumption.
+        A delete that stopped asking is a defect of its own, so it is reported
+        instead of being accepted in silence.
         """
-        self.page.evaluate("() => { window.confirm = () => true; }")
         delete_btn = self._row_for_sku(sku).locator(self._row_delete_button_css)
         delete_btn.scroll_into_view_if_needed()
-        delete_btn.click()
-        # Same-URL POST-redirect: wait on a POSITIVE element of the reloaded
-        # page — NOT the deleted row's absence, which is satisfiable
-        # mid-navigation, before the new page (and its flash) render.
-        #
-        # Be honest about what synchronises this: ``click()`` waits for the
-        # navigation it initiated, and THAT is the load-bearing part.  The
-        # ``expect`` below does NOT pin the reload — ``#admin-products-title``
-        # renders identically before and after, so ``to_be_visible()`` is equally
-        # satisfiable against the PRE-navigation document.  It is kept as a cheap
-        # "the list still renders" anchor, not as the sync.
-        #
-        # If Playwright ever drops the implicit post-click wait (``noWaitAfter``
-        # is deprecated and the intent has been signalled), this and the ~18 other
-        # already-present-anchor sites need a real gate — wrap the click in
-        # ``with self.page.expect_navigation():`` rather than trusting the anchor.
-        # Where a genuinely NEW element appears, anchor on that instead: see
-        # ``V2ProductPage.submit_review`` (waits on the marker that PERMANENTLY
-        # replaces the form, so it cannot pre-exist — unconditionally sound) and
-        # ``ProductPage.click_add_to_cart`` (waits on the flash).  The flash is
-        # only conditionally new: it is server-rendered and never auto-dismissed,
-        # so it is absent before the FIRST add but a SECOND add through the same
-        # page object is satisfied instantly by the stale flash from the first.
-        # No test repeats the action today, so this costs nothing yet — but the
-        # property that makes a post-action wait mean something is that the
-        # element does not exist before the action, and only the review marker
-        # has it unconditionally.  (``click_add_to_cart`` reaches its anchor
-        # through ``flash.wait_for_success()`` rather than a bare ``expect``.)
+        _, question = self.expect_dialog_accept(lambda: self._click_and_load(delete_btn))
+        if not question:
+            raise RuntimeError(f"Deleting {sku} did not ask for confirmation.")
         expect(self._title).to_be_visible()
         return self

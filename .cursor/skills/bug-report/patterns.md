@@ -6,8 +6,9 @@ applies, gives the full write-up, and ends with **What made it good**.
 Every example carries a provenance line, because most of them are not real
 defects:
 
-- **Real, seeded on purpose** — the two teaching canaries (README → "Seeded
-  defects (teaching canaries)"). Automation defects; never filed.
+- **Real, seeded on purpose** — the two defects that
+  `tests/demo_seeded_defects.py` puts into a page object while it runs (README →
+  "Seeded defects (teaching canaries)"). Automation defects; never filed.
 - **Real, documented** — behaviour the repo itself describes.
 - **Illustrative — not a real ShopMock defect** — ShopMock does not behave
   this way. The screens, labels, routes, seeded products, prices, accounts and
@@ -47,21 +48,22 @@ template from SKILL.md — never a product bug.
 
 ### 1a. v1 — the order-total selector matches nothing
 
-**Real, seeded on purpose.** Verified in `pages/order_confirmation_page.py`
-(the `_order_total` getter returns `#order-total_broken_intentionally`),
+**Real, seeded on purpose.** Run `tests/demo_seeded_defects.py` on v1 to see it:
+for that run the `_order_total` getter of `pages/order_confirmation_page.py`
+returns `#order-total_broken_intentionally`. Compared with
 `mock_app/v1/templates/shop/order_confirmation.html` (renders
 `id="order-total"`), and `pages/versions/v2/order_confirmation_page.py` (the v2
 override uses `[data-testid='order-total']`). Planted on purpose: do not file
-it, and apply the fix only when the user asks to remove the canary.
+it. The write-up below is how a real one of this kind would read.
 
 [Title]
 Automation - OrderConfirmationPage - order total selector matches nothing on v1
 
 [Description field]
-- Failing test: `tests/e2e/test_checkout.py::TestCheckout::test_customer_can_complete_checkout` on `--env=shopmock_v1`, on both attempts.
-- What the log shows: `[DEBUG] order_confirmation_page.get_total_value:106:   Read text [OrderConfirmationPage.order total] #order-total_broken_intentionally FAILED after 5.0s: Locator.inner_text: Timeout 5000ms exceeded.` The three asserts before it (confirmation loaded, number starting `ORD-`, status `PAID`) are `ASSERT OK` lines.
+- Failing test: `tests/demo_seeded_defects.py::TestSeededDefects::test_broken_selector` on `--env=shopmock_v1`, on both attempts.
+- What the log shows: `[DEBUG] order_confirmation_page.get_total_value:NNN:   Read text [OrderConfirmationPage.order total] #order-total_broken_intentionally FAILED after 5.0s: Locator.inner_text: Timeout 5000ms exceeded.` Everything before it, including the checkout itself, succeeded.
 - Why the app is fine: the `FAIL_` screenshot shows *Thank you for your order!* with Total $49.98 for 2 × Wireless Mouse at $24.99, and the `SOURCE_` page HTML has `<dd class="col-sm-9" id="order-total">$49.98</dd>`. In the trace, the DOM snapshot of the failing read has the same `dd#order-total`.
-- Fix: `pages/order_confirmation_page.py::OrderConfirmationPage._order_total` — `#order-total_broken_intentionally` → `#order-total`, and drop the SEEDED DEFECT comment above it.
+- Fix: `pages/order_confirmation_page.py::OrderConfirmationPage._order_total` — `#order-total_broken_intentionally` → `#order-total`.
 
 **Planning fields**
 - No Severity or Priority for the product: nothing is wrong in ShopMock.
@@ -81,20 +83,19 @@ Automation - OrderConfirmationPage - order total selector matches nothing on v1
 
 ### 1b. v2 — the review count is one higher than the cards on the page
 
-**Real, seeded on purpose.** Verified in
-`pages/versions/v2/product_page.py` (`get_review_count` returns
-`self._review_card_any.count() + 1`), `tests/e2e/test_v2_reviews.py`
-(`assert product.get_review_count() == 2`) and `mock_app/v2/seed.py` (exactly
-two reviews on SKU-001). Planted on purpose: do not file it.
+**Real, seeded on purpose.** Run `tests/demo_seeded_defects.py` on v2 to see it:
+for that run `V2ProductPage.get_review_count` returns one more than there are
+cards, while `mock_app/v2/seed.py` seeds exactly two reviews on SKU-001. Planted
+on purpose: do not file it.
 
 [Title]
 Automation - V2ProductPage.get_review_count - returns one more than the review cards on the page
 
 [Description field]
-- Failing test: `tests/e2e/test_v2_reviews.py::TestV2Reviews::test_seeded_reviews_are_visible` on `--env=shopmock_v2`, on both attempts, with `assert 3 == 2`; the 3 comes from `get_review_count()`.
+- Failing test: `tests/demo_seeded_defects.py::TestSeededDefects::test_off_by_one_reader` on `--env=shopmock_v2`, on both attempts, with `assert 3 == 2`; the 3 comes from `get_review_count()`.
 - What the log shows: `Count [V2ProductPage.review card any] [data-testid='review-card'] -> 2` immediately before the failure. No `FAILED after` line and no timeout: the page object read the page successfully.
 - Why the app is fine: the Wireless Mouse page shows *Reviews (2)*, the rating count *(2)*, and two cards — *Smooth and accurate* by Jane Smith and *Solid mouse for the price* by John Doe — which is the seed for SKU-001.
-- Fix: `pages/versions/v2/product_page.py::V2ProductPage.get_review_count` — `return self._review_card_any.count() + 1` → `return self._review_card_any.count()`, and drop the SEEDED DEFECT comment above it.
+- Fix: `pages/versions/v2/product_page.py::V2ProductPage.get_review_count` — `return self._review_card_any.count() + 1` → `return self._review_card_any.count()`.
 
 **Planning fields**
 - No Severity or Priority for the product.
@@ -111,16 +112,16 @@ Automation - V2ProductPage.get_review_count - returns one more than the review c
 
 ### 1c. A seeded customer left blocked by an interrupted run
 
-**Real, documented.** `tests/e2e/test_v2_reviews.py` asserts that Jane
-reached the catalog, with a message that she "may be left blocked by an
-interrupted test_v2_user_block run"; `mock_app/README.md` → "Reset DB" names
+**Real, documented.** Every test that signs Jane in stops there with
+"jane@shopmock.io is not signed in … the page says: This account has been
+blocked. Contact support."; `mock_app/README.md` → "Reset DB" names
 "a blocked Jane" as the typical leftover.
 
 This one needs no ticket at all — only a note in the reply.
 
 **Reply to the user**
 - Not an app bug. `test_seeded_reviews_are_visible` stopped at the sign-in:
-  the assertion says Jane did not reach the catalog.
+  the error says Jane is not signed in, and quotes the page.
 - **Admin → Users** shows Jane Smith as **Blocked**, and signing in as her
   shows *This account has been blocked. Contact support.* — the block feature
   working as designed. An earlier `test_v2_user_block` run was interrupted

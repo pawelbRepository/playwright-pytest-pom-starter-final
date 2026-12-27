@@ -77,7 +77,7 @@ class V2AdminNavbar(AdminNavbar):
         """
         from pages.admin_categories_page import AdminCategoriesPage
 
-        self._categories_link.click()
+        self._click_and_load(self._categories_link)
         categories = PageFactory.create(AdminCategoriesPage, self.page)
         self.page.wait_for_url(f"**{categories.PATH}")
         return categories.wait_until_loaded()

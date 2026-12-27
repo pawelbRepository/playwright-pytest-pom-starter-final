@@ -27,7 +27,8 @@ later.  It sees every spelling of a read — ``os.environ.get / setdefault / pop
 the same calls on a bare ``environ`` / ``getenv`` imported from ``os`` — in the
 framework packages and in the standalone scripts at the repo root.  Its one
 blind spot is deliberate: only a quoted literal name is found, so
-``os.environ.get(name)`` through a variable goes unseen.
+``os.environ.get(name)`` through a variable goes unseen.  conftest reads
+``TEST_<ROLE>_PASSWORD`` that way, for the roles a project adds.
 """
 from __future__ import annotations
 
@@ -138,6 +139,8 @@ class TestRawEnvReadInventory:
     @allure.story("The standalone scripts at the repo root are swept too")
     @pytest.mark.regression
     def test_root_scripts_are_swept(self):
+        if not (_REPO / "check_session.py").exists():
+            pytest.skip("this project has no check_session.py")
         assert (_REPO / "check_session.py") in _swept_files()
 
     @allure.story("The sweep actually found something")

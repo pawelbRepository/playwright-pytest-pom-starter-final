@@ -38,7 +38,7 @@ relaxed.
 9. [`destructive` / `parallel_safe` markers + two-phase CI](#9-destructive--parallel_safe-markers--two-phase-ci)
 10. [Money parsing centralised in `utils/money.py`](#10-money-parsing-centralised-in-utilsmoneypy)
 11. [Browser console capture via `page.on()` listeners](#11-browser-console-capture-via-pageon-listeners)
-12. [Dialog handling pattern — pre-action handler vs in-page `window.confirm` override](#12-dialog-handling-pattern--pre-action-handler-vs-in-page-windowconfirm-override)
+12. [Dialog handling — the handler is registered before the action](#12-dialog-handling--the-handler-is-registered-before-the-action)
 13. [Destructive-marker name heuristic — safety net for forgotten markers](#13-destructive-marker-name-heuristic--safety-net-for-forgotten-markers)
 14. [Cleanup in a finalizer + pre-test reset for destructive tests](#14-cleanup-in-a-finalizer--pre-test-reset-for-destructive-tests)
 15. [Browser dialog suppression via launch args](#15-browser-dialog-suppression-via-launch-args)
@@ -148,15 +148,13 @@ parameterised **method** locators (`_card_for_sku(sku)`) fall outside the
 `@property` sweep and are named explicitly via `named()`
 ([§25](#25-named--name-propagation-through-locator-derivation)).
 
-**Selector form for a NEW `data-testid` getter.**  Reach for
-`self.page.get_by_test_id("cart-empty")` in preference to
-`self.page.locator("[data-testid='cart-empty']")`.  The semantic getter
-routes through Playwright's configurable `testIdAttribute`, so an adopter
-whose SUT marks elements with `data-qa` re-points the whole layer in one
-place, where a hand-written attribute selector has to be edited everywhere.
-The CSS-attribute forms already in `pages/` are deliberately left alone:
-rewriting verified selectors churns the layer for no behavioural gain.
-Convert them opportunistically, as the markup each one addresses changes.
+**Selector form for a `data-testid` getter.**  Write
+`self.page.locator("[data-testid='cart-empty']")`, the form every page object
+here uses.  `self.page.get_by_test_id("cart-empty")` finds the same element,
+but the row-relative `_..._css` templates that a v2 override swaps in have to be
+CSS anyway, and one form keeps a page object readable.  An adopter whose SUT
+marks elements with `data-qa` changes the attribute name with one search and
+replace.
 
 **Pinned by** `pages/catalog_page.py`, `pages/cart_page.py`,
 `pages/login_page.py`, `core/types.py` module docstring (which states
@@ -213,8 +211,11 @@ current surface is:
   with its variable name for the action/locate log
   ([§24](#24-auto-tag-locator-naming--variable-name-into-the-log)).
 - **Dialogs** — `expect_dialog_accept` / `expect_dialog_dismiss`
-  ([§12](#12-dialog-handling-pattern--pre-action-handler-vs-in-page-windowconfirm-override)),
-  the register-before-action pattern for non-form `confirm()`/`prompt()`.
+  ([§12](#12-dialog-handling--the-handler-is-registered-before-the-action)),
+  the register-before-action pattern.
+- **Clicks that load a document** — `_click_and_load`, the wait for the page
+  behind a link or a form submit
+  ([§4](#4-web-first-navigation-via-wait_for_url--the-path-less-wait_until_loaded-fallback)).
 - **Window / tab management** — `window_count`, `switch_to_window`,
   `close_current_window_and_switch`, for the new-tab → interact →
   back-to-main flow.
@@ -268,14 +269,10 @@ Settings knobs):
   honest against Playwright API drift, justified by a "some adopter
   might…" that no current test validated.
 - **`self.page` already exposes the raw handle for the genuine
-  one-off.**  The single place a page object needs JavaScript (besides the
-  base's `blob:` download reader) — pre-empting
-  a `<form onsubmit="return confirm(...)">` delete dialog — calls
-  `self.page.evaluate("() => { window.confirm = () => true; }")`
-  **directly** inside the page object
-  ([§12](#12-dialog-handling-pattern--pre-action-handler-vs-in-page-windowconfirm-override)).
-  A thin `BasePage.evaluate` wrapper would only re-export
-  `self.page.evaluate` under a new name.  The same logic applies to the
+  one-off.**  No page object needs JavaScript today (the base's `blob:`
+  download reader is the only use of it), and one that does calls
+  `self.page.evaluate(...)` **directly**: a thin `BasePage.evaluate` wrapper
+  would only re-export it under a new name.  The same logic applies to the
   rest: an adopter who genuinely needs cookies, storage, an iframe, or
   the page title reaches through `self.page` / `self.page.context`
   (`self.page.context.add_cookies(...)`,
@@ -428,13 +425,11 @@ Playwright's own waiters rather than a manual retry loop:
   def navigate_to_and_wait(self, base_url, *, timeout=None):
       self.navigate_to(base_url)                       # open() = domcontentloaded
 
-      def _norm(path):                                 # BOTH sides go through this
-          return path.rstrip("/") or "/"               # ...so PATH = "/" survives
-
-      expected = _norm(self.PATH)
+      # BOTH sides go through page_address(): APP_URL may have a path of its own
+      expected = page_address(f"{base_url.rstrip('/')}{self.PATH}", self.PATH)
 
       def _landed(url):
-          return _norm(urlparse(url).path) == expected
+          return page_address(url, self.PATH) == expected
 
       if _landed(self._page.url):
           return self.wait_until_loaded()              # 302 already resolved by goto
@@ -444,7 +439,7 @@ Playwright's own waiters rather than a manual retry loop:
               timeout=self._ms(timeout if timeout is not None else self._probe_timeout),
           )
       except PlaywrightTimeoutError as exc:            # wrong landing → expected-vs-actual
-          got = _norm(urlparse(self._page.url).path)   # normalised, like `expected`
+          got = page_address(self._page.url, self.PATH)  # normalised, like `expected`
           raise RuntimeError(f"Navigation landed on {got!r}, expected {expected!r}") from exc
       return self.wait_until_loaded()
   ```
@@ -455,11 +450,11 @@ Playwright's own waiters rather than a manual retry loop:
   `AdminLoginPage.sign_in` and `RegisterPage.submit` are the one deliberate
   exception, and only in their timeout handler — they give the redirect the
   probe tier and return the destination even when it never arrives (a
-  rejection, or a redirect slower than the probe), so the caller decides
-  from the URL or the flash.
+  rejection), so the caller decides from the URL or the flash.
 
-  `_norm` is applied to **both** sides, and to `got`, for a reason worth
-  copying.  Normalising only `PATH` left a root-mounted page (`PATH = "/"`)
+  `page_address` is applied to **both** sides, and to `got`, for a reason worth
+  copying.  Comparing the browser's path with `PATH` alone failed every page of an
+  application under `https://host/app`.  Normalising only `PATH` left a root-mounted page (`PATH = "/"`)
   permanently unable to land: `expected` became `"/"` while the observed
   side was `"/".rstrip("/")` — the empty string — so the predicate was
   False for the one URL that was actually correct, and the run died on the
@@ -467,13 +462,15 @@ Playwright's own waiters rather than a manual retry loop:
   against a RAW `got` and read `landed on '/', expected '/'`, which sends
   the reader hunting a redirect bug that does not exist.  No page in this
   repo mounts at the root, so nothing here exercises it — an adopter whose
-  SUT has a landing page hits it on day one.
+  SUT has a landing page hits it on day one.  For a `PATH` with a hash route
+  (`/#/tasks`) the route is compared too, so a redirect to `/#/login` is noticed;
+  parameters never count.
 
 - **Cross-page navigation that lands on a page with a `PATH`** — after
   the click, wait on the destination URL, then on the page itself:
 
   ```python
-  self._cart_link.click()
+  self._click_and_load(self._cart_link)
   cart = PageFactory.create(CartPage, self.page)
   self.page.wait_for_url(f"**{cart.PATH}")
   return cart.wait_until_loaded()
@@ -495,42 +492,42 @@ Playwright's own waiters rather than a manual retry loop:
   override that moves it fixes every navigator at once.
   `tests/test_readiness_contract.py` fails on such a reach-in.
 
-- **A same-URL POST-redirect** (delete a row, update a quantity, toggle a
-  flag) — the form posts and the server redirects back to the page you
-  were already on, so there is no new URL to wait for and the natural
-  anchor is on screen *before* the click.  The canonical site is
-  `pages/admin_products_page.py::click_delete_for`, and ~18 others share
-  the shape:
+- **Every click that loads a document**, also one that comes back to the same
+  URL (delete a row, update a quantity, toggle a flag), goes through
+  `BasePage._click_and_load(locator)`:
 
   ```python
-  delete_btn.click()
-  expect(self._title).to_be_visible()   # "the list still renders"
+  with self._page.expect_navigation(wait_until="domcontentloaded"):  # navigation tier
+      locator.click(no_wait_after=True)                              # action tier
   ```
 
-  Be honest about what synchronises this.  `click()` waits for the
-  navigation it initiated, and THAT is the load-bearing part — the title
-  anchor renders identically before and after, so `to_be_visible()` is
-  equally satisfiable against the PRE-navigation document and pins
-  nothing.  The `expect` is kept as a cheap "the view survived" check, not
-  as the sync.  Two things follow.  Wait on a POSITIVE element, never the
-  deleted row's ABSENCE — absence is satisfiable mid-navigation, before
-  the new document and its flash render.  And name the trade-off: this
-  rests on an IMPLICIT Playwright behaviour, one whose `noWaitAfter`
-  deprecation signals an intent to drop it.  The day it goes, these sites
-  need a real gate — `with self.page.expect_navigation():` around the
-  click — rather than a trusted anchor.  Where the action DOES produce a
-  genuinely new element, anchor on that instead:
-  `ProductPage.click_add_to_cart` waits on the flash and
-  `V2ProductPage.submit_review` on the marker that replaces the form —
-  each an element that does not exist before the action, which is the
-  property that makes a post-action wait mean something.  **The
-  add-to-cart case holds for the FIRST add only:** the flash is
-  server-rendered and never auto-dismissed, so a second add through the
-  same page object is satisfied instantly by the stale flash the first one
-  left behind, and the wait proves nothing (the CAVEAT on
-  `pages/product_page.py::click_add_to_cart` spells this out).  No test
-  repeats the action today; one that wants to needs a real navigation
-  gate — `with self.page.expect_navigation():` — instead.
+  A plain `click()` used to do this job, by relying on Playwright's implicit
+  wait for the navigation it started.  That wait is too weak in two ways, both
+  measured.  It ends when the new document STARTS to arrive, so on a page whose
+  table is drawn 2 s after its title a delete that deleted nothing was reported
+  as a success: `expect(self._title)` is equally true before and after.  And it
+  runs inside the action tier, so a cart that answers after 7 s failed as
+  `Locator.click: Timeout 5000ms` although the click had worked.
+  `no_wait_after=True` only switches that implicit wait off; Playwright
+  announces it as the future default, so this form survives the change.
+
+  The `expect` after the call stays: it says what the page must show, not when
+  it is ready.  Prefer an element the action creates (the flash, the marker that
+  replaces the review form), and never wait for the deleted row's ABSENCE: it is
+  absent from a half-drawn document too.  (In a single-page application no document
+  is replaced, so there it is the right wait: CONTRIBUTING, section 12.)
+
+  It is not an element wrapper: it waits for a page event, like `_download_via`,
+  which is why it lives on the thin `BasePage`
+  ([§2](#2-thin-basepage--only-the-cross-cutting-native-toolkit-nothing-speculative)).
+  `tests/test_readiness_contract.py` reports a native `.click()` whose next wait
+  is a URL or the page title.  A link of a client-side router, which changes the
+  address without a document, may use the helper too.
+
+  A click that changes neither (a menu, a radio button, an app that updates itself
+  with `fetch`) stays a native `locator.click()` followed by an `expect` on the
+  element that changes.  Used on such a click by mistake, the helper fails after
+  the navigation tier and its message says why.
 
 **Why this matters.**  `PageFactory.create(NextPage, page)` is a Python
 object instantiation, not a Playwright action — Playwright auto-waits
@@ -570,53 +567,22 @@ method still returns a ready page object, because both branches end in
 either `sign_in` (which settles) or a dashboard the URL check just
 proved is loaded.
 
-**Why only the ADMIN opener.**  `mock_app`'s customer `/login` route carries the
-identical redirect (`if current_user.is_authenticated: redirect(catalog)`), so
-`login_as_customer` and its four siblings would raise the same way if they were
-called with a live session.  Within the shipped suite they are not: every browser
-test gets a fresh context from the `page` fixture, and every call site of the six
-`_open`-based openers is either a test's first authentication or directly preceded
-by `AuthWorkflow.logout`.  Four tests DO re-enter an opener over a live session —
-the three in `test_v2_order_status_transitions.py`, which sign a customer in
-through a fixture and then call `login_as_admin` without signing out, and
-`test_admin_products.py::test_admin_created_product_visible_to_customer`, whose
-re-entry is in its cleanup finalizer: it takes no customer fixture and signs one
-in from the TEST BODY, so on the happy path the session is a customer's by
-cleanup time (on an early failure it is the admin's, or none — the finalizer
-runs either way, which is precisely why the opener has to be idempotent) — and they are fine precisely
-because `login_as_admin` is the hardened one.  That is the shape of the argument:
-the un-hardened openers are safe by call-site discipline, not by construction.  The admin path was different because its cleanups
-re-enter the opener while the session is still live, which is where the
-leak was measured.
+**Why only the ADMIN opener.**  ShopMock's customer `/login` redirects a
+signed-in browser too, but a customer opener meets one only when something went
+wrong: every test starts in a fresh context, and every later sign-in follows
+`AuthWorkflow.logout`.  There the landing assertion is a guard worth keeping (it
+catches a sign-out that did not work), so the openers built on `_open` raise
+`Navigation landed on '/catalog', expected '/login'`.  `login_as_admin` is
+re-entered over a live session on purpose: by cleanups, and by the tests that
+sign a customer in through a fixture and then need the admin.
 
-**But "unreachable" is too strong, and an earlier version of this section said
-it.**  `FW_USE_STORAGE_STATE` puts `storage_state` into `browser_context_args`,
-so EVERY context is authenticated from creation — before its first navigation —
-and no fixture skips the login step when it is on.  Turn that knob on against a
-form-login SUT and the very first `login_as_customer` navigates to `/login` with
-a live session, is redirected, and `navigate_to_and_wait` raises
-`Navigation landed on '/catalog', expected '/login'`.  `FW_USE_CLIENT_CERT` has
-the same shape.  (A persistent profile alone does NOT reach it — measured: the
-Flask session cookie does not survive, because `sign_in` never ticks "remember".)
-
-**The decision, and its scope.**  All six ``_open``-based openers are deliberately
-left un-hardened — the five customer ones (`LoginPage` x3, `RegisterPage` x2) and
-`open_admin_login`, which is admin-side.  `login_as_admin` is the exception in
-both senses: it is hardened, and it does not go through `_open`.  They are left
-un-hardened because the injected-session mechanisms exist for a FUTURE adopter
-pointing this framework at a different application — an SSO or certificate SUT
-where there is no login form to fill and the login workflow is not called at all.
-Combining an injected session with a form-login suite is not a supported
-configuration; it is two authentication strategies at once.  Hardening six
-methods for it would trade a landing ASSERTION — a real guard on every ordinary
-run — for a URL branch, to serve a combination nobody should be running.
-
-What this section is NOT claiming is that the state cannot happen.  It can, and
-the symptom is a routing error that names `/login` and `/catalog`.  If a future
-suite genuinely needs both — a SUT where some journeys are SSO and others use a
-form — that is the trigger to revisit: give all six `_open`-based openers the
-same `page.url` branch `login_as_admin` already has, and accept the loss of the
-landing assertion knowingly rather than by accident.
+**A session carried in from outside is the exception.**  `FW_USE_STORAGE_STATE`
+and a browser profile start a test already signed in.  With either switch on,
+`login_as_customer` looks who is signed in and returns the catalog when it is
+`env.user_name`; the other openers need the form, so `_open` drops the
+application's cookies first (those of a single-sign-on host stay).  In a browser
+profile that signs the profile out, so sign in again before relying on it.  With both switches off, which is every ordinary run, none of this
+happens and the landing assertion stays.
 
 **The destination class is imported TWICE, on purpose.**  A navigator
 returns a page that navigates back, so a module-level import would be a
@@ -780,20 +746,16 @@ may and may not call:
 | Layer | May call | Must not |
 |---|---|---|
 | `tests/e2e/` | `assert` on page-object **return values**, workflows, page objects via `PageFactory.create`, fixtures, `@allure.*`.  **One exception:** a direct-URL authorization probe may use `page.goto(...)` + `page.content()` — see the note below | Build locators — `page.locator(...)`, `get_by_*`, `expect(locator)` |
-| `workflows/` | Multiple page objects via `PageFactory.create`, return page objects, `@allure.step`.  **One exception:** `self.page.wait_for_url(...)` to settle a redirect CHAIN that belongs to no single page (see the note below) | `assert`, `page.locator(...)`, `get_by_*` |
+| `workflows/` | Multiple page objects via `PageFactory.create`, return page objects, `@allure.step`.  **One exception:** the browser session itself, `page.url` and `context.clear_cookies()` in `AuthWorkflow` (see the note below) | `assert`, `page.locator(...)`, `get_by_*` |
 | `pages/` + `pages/components/` | Own `Locator` getters, native Locator actions, `expect(locator)`, `wait_for_url`, `PageFactory.create` for the next page, plus the leaf helpers: `utils/` (`parse_money`, `css_string`, `xpath_literal`, `is_token_in_text`), `infrastructure.action_logging.named` / `reader_step`, and the frozen dataclasses in `test_data/` used as parameter TYPES (`MockCard`, `ShippingAddress`) | `assert`, orchestrate >1 page |
 | `core/base_page.py` | Navigation + readiness + the curated native toolkit (dialogs, tabs, the `wait_for_*` pair, downloads via `_download_via` / `keep_downloaded_*`) | `assert`, page-specific logic |
 
-**The workflow exception — a redirect chain.**  The
-`/cart → /checkout → /checkout/shipping` hop is driven by the SUT's own
-redirects, so no single page object owns its landing.  `CheckoutWorkflow`
-therefore calls `self.page.wait_for_url(...)` once, directly, to settle it
-before touching the next page.  That is the Page API, not the Locator API — the
-contract this table protects is *"only `pages/` + `core/` build Locators"*, and
-that still holds.  Two call sites, each commented in place: this one, and
-`AuthWorkflow.login_as_admin`, which reads `page.url` to decide whether the SUT
-already bounced an authenticated admin past the login form (see *When to use raw
-`navigate_to`* above).
+**The workflow exception — the browser session.**  `AuthWorkflow.login_as_admin`
+reads `page.url` to decide whether the SUT already bounced an authenticated admin
+past the login form, and `AuthWorkflow._open` clears the cookies of a carried-in
+session (see *When to use raw `navigate_to`* above).  That is the Page API, not
+the Locator API — the contract this table protects is *"only `pages/` + `core/`
+build Locators"*, and that still holds.
 
 **The test exception — direct-URL authorization probes.**  A test that
 verifies *"a customer typing an admin URL gets bounced"* is asserting on a
@@ -979,7 +941,7 @@ crashes immediately rather than 30 minutes into a run
 ([§27](#27-four-tier-timeout-model--ordering-validator--page_load_timeout_ms)).
 
 The `FW_*` schema is **lean but no longer tiny** — it declares only knobs
-the suite actually reads, and that is **38 fields** (37 `FW_*` knobs plus
+the suite actually reads, and that is **40 fields** (39 `FW_*` knobs plus
 `env_name`, which the run fills from `--env` and an exported `FW_ENV_NAME` is
 refused for — `RUN_FILLED_FIELDS`).  A tier nobody
 consumes does not get a field: the knob and its call site land together
@@ -993,7 +955,7 @@ or not at all.  What it covers now:
   `assertion_timeout` (30s), `page_load_timeout` (30s)
   ([§27](#27-four-tier-timeout-model--ordering-validator--page_load_timeout_ms)).
 - **Viewport + video + pacing** — `window_width`, `window_height`,
-  `video_width`, `video_height`, `slow_mo_ms`.
+  `locale`, `timezone`, `video_width`, `video_height`, `slow_mo_ms`.
 - **Diagnostics** — `log_actions`, `log_locates`, `log_locate_values`,
   `mask_personal_data`, `allure_read_steps`
   ([§29](#29-readquery--value-logging-knobs-fw_log_locates--fw_log_locate_values--fw_allure_read_steps)),
@@ -1032,11 +994,13 @@ must pass through unknown env vars to a sub-component, this relaxes
 `@pytest.mark.destructive`.  Tests that mutate via **unique entities
 only** (`unique_sku`, `unique_email`, `unique_slug`, a throw-away user)
 carry `@pytest.mark.parallel_safe` instead.  Unmarked tests are
-read-only.
+read-only; one whose name suggests a change says so with
+`@pytest.mark.read_only`.
 
 | Bucket | Marker | Examples |
 |---|:-:|---|
 | Pure read (catalog browse, order list view) | none | `test_catalog_lists_seeded_products` |
+| Pure read with a mutation verb in its name | `read_only` | `test_edit_form_shows_current_values` |
 | Auth (sign-in / sign-out / rejection — session-only) | none | `test_login_rejects_wrong_password` |
 | Mutates a **unique** entity (create product with `unique_sku`, register a fresh user) | `parallel_safe` | `test_admin_can_create_product` |
 | Mutates **shared** seeded users / products / cart / wishlist | `destructive` | `test_add_product_to_cart_shows_correct_subtotal`, `test_cart_survives_logout_login` |
@@ -1099,7 +1063,7 @@ assertion that it has not drifted back into `modifyitems`.
 tests carry `@pytest.mark.v2`; on `--env=shopmock_v1`,
 `pytest_collection_modifyitems` **deselects** them (and the reverse for
 `@pytest.mark.v1_only` on v2).  Deselect, not `pytest.skip`, keeps the
-summary readable — `34 passed, 34 deselected` rather than `34 passed, 34 skipped` —
+summary readable — the v2 tests count as `deselected`, not as `skipped` —
 so real skips (missing env config) don't drown in noise.  The `v2_env`
 fixture keeps a defensive `pytest.skip` for forced selections that
 bypass the hook.
@@ -1131,7 +1095,7 @@ xdist worker — and none of those wants the message.
 
 **Pinned by** `pytest.ini` markers block,
 `tests/conftest.py::pytest_collection_modifyitems`,
-`tests/conftest.py::v2_env`.
+`core/types.py::VERSION_MARKERS`, `tests/e2e/conftest.py::v2_env`.
 
 ---
 
@@ -1181,21 +1145,28 @@ as a word (not as a prefix of `"ForbiddenRoom"`) in ACL/403
 
 ## 11. Browser console capture via `page.on()` listeners
 
-**Rule.**  Browser console messages and uncaught page errors are
-captured by registering Playwright event listeners on the `Page` at
-test setup, buffering into a `WeakKeyDictionary` keyed by the page.  The
-failure hook flushes the buffer into the Allure attachment.
+**Rule.**  The console messages and uncaught errors of the test's page are
+captured by Playwright event listeners registered at test setup, into a
+`WeakKeyDictionary` keyed by the page.  The failure hook writes them to the
+Allure attachment, with the requests of that page that failed.
 
 **Files:** `utils/screenshot.py::setup_console_logging`,
 `tests/conftest.py::page` fixture (registers once per test),
 `tests/conftest.py::pytest_runtest_makereport` (drains on failure).
 
-**Why event-based, not post-hoc.**  Playwright has no equivalent of a
-driver-maintained console buffer you can drain after the fact — console
-output flows through the `page.on("console", msg)` event, and if no
-listener is registered, messages are dropped.  Registering the listener
+**Why event-based, not post-hoc.**  Playwright can be asked afterwards
+(`page.console_messages()`, `page.page_errors()`), but it keeps the last 200
+messages only, and none once the page is closed.  Registering the listener
 once per test (in the `page` fixture wrapper) guarantees every message
-produced during the test reaches the buffer.
+produced during the test reaches the buffer.  A tab the test opened has no
+listener, so the failure hook asks Playwright for that one.
+
+**Failed requests** are read after the failure from `page.requests()`, the
+last 100 of that page: status 400 and above, a network error, or no answer.
+Each address goes without its query, fragment and user info, where tokens live.
+Playwright fills `request.failure` only while something listens to
+`requestfailed`, hence the empty listener on the context.  Requests made with
+`page.request` / `context.request` are not in that list.
 
 **Why `WeakKeyDictionary`, not a `Page` attribute.**  Mutating
 Playwright objects with framework attributes is fragile.
@@ -1211,68 +1182,48 @@ DOM-order.
 
 ---
 
-## 12. Dialog handling pattern — pre-action handler vs in-page `window.confirm` override
+## 12. Dialog handling — the handler is registered before the action
 
-**Rule.**  Playwright dialogs (`alert`, `confirm`, `prompt`) are
-handled by **registering a handler BEFORE the triggering action**.  Two
-patterns, for two situations:
-
-### Pattern A — `expect_dialog_accept(action)` / `expect_dialog_dismiss(action)`
-
-For a dialog raised *during* a click that does NOT submit a form:
+**Rule.**  Playwright dialogs (`alert`, `confirm`, `prompt`) are handled by
+**registering a handler BEFORE the triggering action**, through
+`expect_dialog_accept(action)` / `expect_dialog_dismiss(action)`:
 
 ```python
-result, dialog_text = self.expect_dialog_accept(
-    lambda: self._cancel_button.click(),
+_, question = self.expect_dialog_accept(
+    lambda: self._click_and_load(delete_btn),
 )
+if not question:
+    raise RuntimeError(f"Deleting {sku} did not ask for confirmation.")
 ```
 
 `BasePage.expect_dialog_accept` registers the handler with
 `page.on("dialog", handler)` **before** running the callable and tears it
-down in a `finally` via `remove_listener` — never `page.once` (`core/base_page.py::expect_dialog_accept`: a `once` that never fires stays armed and could
-swallow the NEXT unrelated dialog). The handler captures `dialog.message`
-(returned alongside the action's result) and dispatches `dialog.accept()`
-(or `dismiss()` for the symmetric helper; `prompt_input=` fills a prompt).  These two helpers
-are the dialog half of the thin
+down in a `finally` via `remove_listener` — never `page.once`
+(`core/base_page.py::expect_dialog_accept`: a `once` that never fires stays
+armed and could swallow the NEXT unrelated dialog). The handler captures
+`dialog.message` (returned alongside the action's result) and dispatches
+`dialog.accept()` (or `dismiss()` for the symmetric helper; `prompt_input=`
+fills a prompt).  These two helpers are the dialog half of the thin
 [§2](#2-thin-basepage--only-the-cross-cutting-native-toolkit-nothing-speculative)
 `BasePage` toolkit — kept because the register-*before*-the-action rule
 is a genuine, easy-to-get-wrong cross-cutting concern.
 
-### Pattern B — In-page `window.confirm` override
-
-For Bootstrap-style `<form onsubmit="return confirm(...)">`, where the
-dialog fires *during* form submission, before navigation:
-
-```python
-self.page.evaluate("() => { window.confirm = () => true; }")
-self._delete_button.click()
-expect(self._title).to_be_visible()
-```
-
-This overrides `window.confirm` to return `true` in-page, so the form
-submits without ever raising a Playwright `dialog` event.  The
-`evaluate` call goes **directly through `self.page`** — there is no
-`BasePage.evaluate` wrapper, because this is the only JS escape hatch in a
-page object (the base's `blob:` download reader is the other use of page
-JavaScript) and the page object is the right owner for it
-([§2](#2-thin-basepage--only-the-cross-cutting-native-toolkit-nothing-speculative)).
-
-**Why two patterns?**  An `onsubmit` confirm proceeds on the
-**synchronous** return value of `window.confirm()`; by the time
-Playwright's async `dialog` listener would run, the form has already
-acted.  The in-page override sidesteps the timing entirely.  A
-non-form `onclick` confirm has no such race, so Pattern A's pre-action
-handler is enough.
+**One pattern, also for `<form onsubmit="return confirm(...)">`.**  Earlier
+revisions replaced `window.confirm` with `() => true` for such forms, on the
+belief that the form is sent before the handler can answer.  It is not: the
+page's JavaScript stands still inside `confirm()` until the handler replies
+(checked on Playwright 1.62).  The replacement had a real cost: the delete
+tests stayed green after the confirmation was removed from the template.
+Hence the check on `question` above.
 
 **What does NOT work — post-action accept.**  Registering a handler
 *after* the click is too late: Playwright doesn't block on the dialog,
 and with no handler it **auto-dismisses**, silently aborting the form
 action with no exception raised.
 
-**Pinned by** `core/base_page.py::expect_dialog_accept` /
-`expect_dialog_dismiss` (Pattern A),
-`pages/admin_products_page.py::click_delete_for` /
-`pages/admin_categories_page.py` (Pattern B),
+**Pinned by** `tests/unit/test_base_page_units.py` (the helpers),
+`pages/admin_products_page.py::click_delete_for` and
+`pages/admin_categories_page.py::click_delete_for`,
 [CONTRIBUTING.md — Common Pitfalls](CONTRIBUTING.md#10-common-pitfalls).
 
 ---
@@ -1284,8 +1235,10 @@ action with no exception raised.
 name matches a mutation verb (`_DESTRUCTIVE_VERBS` — `create /
 edit / update / delete / register / toggle / block / unblock /
 transition / cancel / apply / remove / submit / change / complete /
-place / survive / add / checkout`, in any regular inflection) AND carries neither
-`@pytest.mark.destructive` nor `@pytest.mark.parallel_safe` AND is not
+place / survive / add / checkout / clear / buy / save / upload / enable /
+disable`, in any regular inflection) AND carries none of
+`@pytest.mark.destructive`, `@pytest.mark.parallel_safe` and
+`@pytest.mark.read_only` AND is not
 cancelled by an exclusion token AND is not `framework`-marked,
 a `UserWarning` lists the suspicious nodeids at collection time — from
 `pytest_collection_modifyitems`, which is also why it is gated to
@@ -1332,7 +1285,10 @@ The heuristic is a precision-oriented safety net — it flags the common
 set; extend it for your SUT vocabulary (medical: `prescribe`,
 `dispense`; finance: `debit`, `credit`, `settle`).  `parallel_safe` is
 the explicit opt-out: "yes, the name has a mutation verb; yes, that's
-intentional; it uses unique entities, so don't warn."
+intentional; it uses unique entities, so don't warn."  `read_only` is the other
+one: the test changes nothing (`test_edit_form_shows_current_values`).  A third
+marker, because `test_no_false_alarm_in_the_real_suite` fails on an unmarked
+name, and the two others would have to lie about such a test.
 
 **Pinned by** `tests/conftest.py::_DESTRUCTIVE_VERBS`, `_inflections`,
 `_DESTRUCTIVE_EXCLUSIONS`, `_DESTRUCTIVE_REFUSAL_EXCLUSIONS`,
@@ -1368,12 +1324,12 @@ via `unique_sku`, a category via `unique_slug`.  There is no shared baseline to
 restore, so these carry `@pytest.mark.parallel_safe` and need no *restoring*
 cleanup.
 
-They may still register one, and 7 of the 11 do — for the other job:
+They may still register one, and most do — for the other job:
 **deleting what they created**.  The mock app's DB persists between runs, so a `CREATE-…` SKU
 left behind by a failed assertion accumulates into admin-list bloat run after
 run.  That cleanup is idempotent and about the test's OWN entity, so it never
 races another worker — which is what keeps route (b) parallel-safe regardless.
-The four without one DO leave something behind — each registers an account, and
+Those without one DO leave something behind — each registers an account, and
 the review test also writes a review row — but the SUT exposes no delete for
 either, so there is no idempotent cleanup to write.  The entities are unique per
 run and referenced by nothing else, which is what keeps them harmless; it is the
@@ -1414,8 +1370,8 @@ those fixtures is `@pytest.mark.destructive`, and none is `parallel_safe`.
 only two.**  Something already re-establishes the baseline before the next
 reader — a clean-start fixture, or every user of that state resetting it before
 it reads — or nothing CAN undo the mutation, and the marker is then the whole
-contract.  **Honest state of the suite:** of 25 `@destructive` tests, **5**
-register a cleanup and 20 do not — they lean on the next test's clean-start
+contract.  **Honest state of the suite:** only a few of the `@destructive` tests
+register a cleanup; the others lean on the next test's clean-start
 fixture instead.  That is a deliberate trade-off, not an oversight: it works
 because the fixtures are idempotent, and it breaks the day a mutation has no
 fixture that resets it.  When you add a destructive test, ask *which fixture
@@ -1479,7 +1435,9 @@ starts on baseline and leaves baseline behind.
 native or browser-injected dialog that can intercept clicks on the page
 below — autofill, password manager + breach toast, translate bar,
 notifications / geolocation prompts, "Save card?" / "Save address?" on
-checkout, "Save password?" on login, first-run welcome.
+checkout, first-run welcome.  ("Save password?" has no Chromium switch any
+more: Firefox gets a preference, a persistent Chromium profile gets seeded
+settings, see below.)
 
 **Files:** `infrastructure/browser_manager.py` (Chromium dialog args +
 Firefox user prefs), wired in via the `browser_type_launch_args`
@@ -1512,7 +1470,7 @@ is emitted last and replaces Playwright's, so the property that matters is that
 nothing the driver disables is missing from ours.  An extra name we carry that a
 later Playwright stopped listing is harmless — Chromium ignores feature names it
 does not know — and equality would turn that into a failure, making the guard
-satisfiable on exactly one version out of the declared `>=1.62,<2.0` range.
+satisfiable on exactly one Playwright version.
 
 **A guard that cannot check must FAIL, not skip.**  That test used to call
 `pytest.skip` when it could not parse the driver, and that is how it hid a
@@ -1638,7 +1596,10 @@ BEHAVIOUR (a fixture-level failure recovers on retry) rather than a
 version number, so it keeps its value across upstream refactors.
 
 **Rule of thumb.**  If a test fails on rerun-1 *twice in two different
-CI runs*, it's a real regression — investigate, don't bump reruns.
+CI runs*, it's a real regression — investigate, don't bump reruns.  The run
+names every retried test at its end (`-rfER`), and `--fail-on-flaky` turns a run
+that needed a retry into exit code 7 — without `-n` only, because the plugin
+counts the retries in the workers.
 
 **Pinned by** `pytest.ini` inline comment.
 
@@ -1654,7 +1615,7 @@ duplication.
 
 | Channel | Use case | Examples |
 |---|---|---|
-| `FW_*` env vars | CI / Docker / IDE run config — the **process** environment, which the repo-root `.env` feeds at conftest import ([§8](#8-pydantic-settings-extraforbid)); declarative, set-once-per-context | `FW_BROWSER`, `FW_HEADLESS`, `FW_IN_CONTAINER`, `FW_DEFAULT_TIMEOUT`, `FW_PAGE_LOAD_TIMEOUT`, `FW_WINDOW_WIDTH/HEIGHT`, `FW_SLOW_MO_MS`, `FW_REQUIRE_AUTHENTICATION_DATA`, `FW_SCREENSHOT_ON_FAILURE`, `FW_ALLURE_RESULTS_DIR` |
+| `FW_*` env vars | CI / Docker / IDE run config — the **process** environment, which the repo-root `.env` feeds at conftest import ([§8](#8-pydantic-settings-extraforbid)); declarative, set-once-per-context | `FW_BROWSER`, `FW_HEADLESS`, `FW_IN_CONTAINER`, `FW_DEFAULT_TIMEOUT`, `FW_PAGE_LOAD_TIMEOUT`, `FW_WINDOW_WIDTH/HEIGHT`, `FW_SLOW_MO_MS`, `FW_REQUIRE_AUTHENTICATION_DATA`, `FW_SCREENSHOT_ON_FAILURE` |
 | Framework CLI flag | Framework-specific, frequently changed per-run | `--env` |
 | pytest-playwright CLI flags | Browser + tracing + video knobs, per-run | `--browser`, `--headed`, `--slowmo`, `--browser-channel`, `--tracing`, `--video`, `--screenshot`, `--output` |
 
@@ -1741,9 +1702,10 @@ trailers are NOT required.
 
 **Why acceptable here specifically.**
 
-- **Template lifecycle.**  Adoption into a real project is a single
-  init commit; the downstream project's history is its own, governed by
-  its own team's conventions.  This repo's history doesn't propagate.
+- **Template lifecycle.**  A project that adopts the starter keeps this history
+  only so that `git merge` can bring later updates
+  ([CONTRIBUTING.md, section 11](CONTRIBUTING.md#11-adopting-the-framework-for-your-sut),
+  step 7).  Its own commits follow its own team's conventions.
 - **Single contributor.**  Coordination value of detailed subjects
   approaches zero with one author.
 - **This document is the source of truth** — the "what and why" of every
@@ -1755,8 +1717,8 @@ trailers are NOT required.
 is adopted (their history matters for their team), or if this template
 ever gains a second contributor (coordination cost rises; adopting
 `feat: … (decision topic)` subjects would let `git log --grep`
-cross-reference decisions, and a dated change log at the end of this
-document would start earning its keep).
+cross-reference decisions).  What a project that uses the starter will notice
+after an update is listed in [CHANGELOG.md](CHANGELOG.md), not in commit messages.
 
 ---
 
@@ -1861,7 +1823,11 @@ Two halves make that work, and both must stay in place:
    themselves and pass none — the wrappers log *on behalf of* their caller, so without
    it `%(funcName)s` would resolve to the wrapper and every line would read
    `action_logging.logged:NNN`.  It is always exactly 2 because each wrapper calls
-   `logger.*` directly in its own body.  The `expect(...)` proxy
+   `logger.*` directly in its own body.  One exception: an action wrapper adds 1 when
+   its caller is `BasePage._click_and_load`, which clicks on behalf of a page-object
+   method, so the line names that method and not the helper.  (Inside
+   `expect_dialog_accept(lambda: …)` the method reads `<lambda>`; file and line are
+   right.)  The `expect(...)` proxy
    ([§28](#28-expectset_options-binding--the-_expectproxy)) passes the same
    stacklevel so an `Expect` line names the page object, not the proxy.
 
@@ -1931,7 +1897,7 @@ abstract it — so it does not reintroduce the indirection §1/§2 removed.
 arrive through `Environment` from `TEST_PASSWORD` / `TEST_ADMIN_PASSWORD`,
 plus the client-certificate passphrase — never reach a human-readable
 diagnostic channel in clear text.  `config/env_model.py::Environment.__post_init__` wraps
-`user_password` / `admin_password` in `utils/secret.py::Secret` — a
+every field whose name ends with `_password` in `utils/secret.py::Secret` — a
 `str` subclass whose `__repr__` / `__str__` render `****` while the
 underlying character buffer stays intact, so `Locator.fill(...)` still
 transmits the real password (Playwright serialises the raw buffer via
@@ -1939,7 +1905,7 @@ JSON).  `Environment.__repr__` **delegates** to `Secret`
 (`user_password={self.user_password!r}`) instead of hard-coding
 `'****'`.
 
-Three diagnostic channels are closed:
+How:
 
 1. **`Environment.__repr__` / logs / tracebacks** — the dataclass repr
    masks both credentials.
@@ -1991,34 +1957,68 @@ Three diagnostic channels are closed:
 3. **`@allure.step` parameters** — allure-commons serialises a decorated
    method's args via `str(value)`, so a plain `password: str` argument
    would land verbatim in every published Allure report.
-   `Secret.__str__` closes this third channel.
+   `Secret.__str__` closes this one.
+4. **Three gates for everything a run leaves behind.**  Texts nobody here writes hold
+   secrets too: Playwright repeats the typed value in its call log
+   (`- fill("<password>")`), prints an element with its attributes (React keeps the
+   typed text in `value=`), quotes the page after a failed `expect` ("Aria snapshot")
+   and prints the session of a failed `context.request` call; an address holds a token.
+   Cleaning every place where such a text arises always missed one, so
+   `action_logging.py::enable_secret_hiding` cleans where the texts leave:
+   - a log record, whoever writes it;
+   - a result of Allure on its way to the disk: titles, parameters and errors of tests,
+     steps and fixtures;
+   - the report of pytest (`pytest_runtest_makereport`), which the console,
+     `report.html` and a JUnit file print: the error, what `--tb=long` adds, what the
+     test printed.
 
-**What the rule does NOT cover — say it plainly.**  A literal written in a
-test body is not an `Environment` credential and nothing wraps it, so it
-serialises as itself.  In this repo's stored Allure results the masked
-credential parameters outnumber the clear-text fixture literals — but literals
-there are: `password='RegPass123!'` and full card records
-(`MockCard(number='4242424242424242', … cvv='123')`), coming from
-`_TEST_REGISTER_PASSWORD`, the change-password tests and
-`test_data/checkout_data.py::VALID_CARD`.  No counts are pinned here on
-purpose: `reports/` is gitignored and, per
-[§42](#42-a-listing-run-creates-no-reports-directory-at-all), never pruned, so
-any figure would describe one machine's history rather than the framework.
+   A step, a log line or an assertion a project adds is therefore covered without any
+   work, also with `FW_LOG_ACTIONS=false`.  The page source and the browser's console
+   attached on a failure are cleaned the same way.
+5. **What the gates look for** (`utils/secret.py::hide_secrets`), as text, HTML, JSON and
+   an address write it:
+   - every `Secret` that was created and every text typed into a secret field.  From 16
+     characters on it is hidden wherever it stands; a shorter one only on its own,
+     because a password `admin` would otherwise blank out `/admin/login`;
+   - tokens in addresses, which nobody types: a password-reset link, the way back from
+     a single sign-on, a signed link.  They are known by the name of the parameter
+     (`_TOKEN_PARAMETERS`; `code`, `key` and `ticket` only with 20 characters or more,
+     because a short one is a coupon), `user:password@host` by its form and a JSON Web
+     Token by its shape.  A harmless parameter with such a name (`page_token`) is hidden
+     too.
 
-That is **acceptable here and not a gap to close**: those are fabricated
-values for a mock app (the card is the public `4242…` test number), and the
-alternative — wrapping every test-data literal in `Secret` — would hide from
-the report exactly the values a failing checkout test needs to show.  The
-mechanism deliberately protects the *configured* credential, which is real on
-an adopter's SUT, and leaves *fixture data*, which is not.
+   `FW_MASK_PERSONAL_DATA=true` drops the Aria snapshot altogether.
 
-Consequence for an adopter: if your test data contains anything genuinely
-sensitive, `Secret` alone will not catch it — and be precise about which channel
-you are closing.  `FW_LOG_LOCATE_VALUES=false` redacts every read value and
-every fill payload in the `.log` trail regardless of selector, but it does NOT
-touch channel 3 above: an `@allure.step` parameter is serialised by
-allure-commons, not by this module's renderers.  Wrapping the constant in
-`Secret` yourself is the only thing that closes all three.
+   Not covered:
+   - a screenshot, a video and `trace.zip` (below);
+   - a secret of up to three characters, the words `password`, `token` and the like, and a
+     secret under 16 characters inside a longer word;
+   - a token without such a name: in the path of an address (`/reset/<token>`) or outside
+     an address (`"token": "a1b2"` in the source of a page).  Register it:
+     `Secret(token)`;
+   - plain text typed with `page.fill()` instead of a locator (a `Secret` is known either
+     way);
+   - what a test attaches itself (`allure.attach`), a `warnings.warn`, and the console of
+     a run with `-s`.
+
+**A `Secret` turned into text is `****`.**  `fill`, JSON `data=`, `multipart=` and
+headers send the real value, and so do `form=` and `params=` given as a `dict`
+(`enable_secret_hiding` unwraps them, because Playwright runs `str()` on them).
+An f-string, `str()`, `urlencode()` and Playwright's `FormData` send `****`, and
+the application answers "wrong password".  Build such a text with `+` or
+`"".join(secret)`.
+
+**`trace.zip` is NOT covered.**  Playwright's trace stores every typed value and
+the body of the sign-in request, and it has no option to mask them.  Traces are
+kept for every failed test, so a failed test that signed in leaves its password
+under `reports/run_*/playwright/`.  Use accounts that exist only for tests, and
+treat that folder as confidential: do not attach a trace to a public issue, and
+do not publish the folder from CI outside the team.
+
+**Test data.**  A literal of a test (`password='RegPass123!'`, a card number) is hidden
+from the moment it is typed into a secret field; a literal that never is stays readable.
+That is fine for the fabricated values of a mock app.  If your test data holds anything
+sensitive that is not typed there, wrap the constant in `Secret` yourself.
 
 **Empty password renders `''`, not `'****'`.**  An unset password (the
 login-less SUT case, [§23](#23-login-less-sut-support-fw_require_authentication_data))
@@ -2045,7 +2045,7 @@ requires effort, not the reverse.
 
 **Pinned by** `utils/secret.py`, `config/env_model.py::Environment`
 (`__post_init__` + `__repr__`),
-`infrastructure/action_logging.py::_mask` / `_mask_loc` /
+`infrastructure/action_logging.py::_mask` / `_mask_loc` / `enable_secret_hiding` /
 `_sensitive_tokens` (the `_SECRETS`/`_PERSONAL` split),
 `config/settings.py::Settings.mask_personal_data`
 ([§21](#21-optional-action-logging-fw_log_actions)), and the
@@ -2060,8 +2060,10 @@ which `pytest.skip`s the whole suite when `TEST_PASSWORD` is unset — runs
 **only** when `Settings.require_authentication_data` is `True` (the
 default).  (A missing `TEST_ADMIN_PASSWORD` does **not** skip the suite;
 the admin-password requirement is enforced lazily and per-test by the
-function-scoped `require_admin_credentials` fixture, so a customer-only
-run still executes its customer tests.)  Set
+function-scoped `require_admin_credentials` fixture, so the customer
+tests still execute.  The run then ends with exit code 4, see
+[§36](#36-a-run-that-executes-nothing-must-not-exit-0); leaving the admin
+tests out on purpose is `-m "not admin"`.)  Set
 `FW_REQUIRE_AUTHENTICATION_DATA=false` for a
 SUT that needs no login (SSO / anonymous / already-authenticated
 session, e.g. an internal SSO-fronted application): the gate is skipped
@@ -2070,8 +2072,8 @@ exported credentials.
 
 **The flag skips the GATE, not the schema.**  `Environment.from_dict`
 still requires all five keys of `environments.json` to be present, and
-all of them except `USER_PASSWORD` to be non-empty (`USER_EMAIL` must
-additionally pass the email validator).  A login-less entry therefore
+all of them except `USER_PASSWORD` to be non-empty (a `USER_EMAIL`
+with an `@` must be a well-formed address).  A login-less entry therefore
 keeps its user block and empties only the password — dropping
 `USER_EMAIL` / `USER_NAME` fails at load with *"missing required keys"*,
 blanking them with *"has empty values for"*.  Worth stating because the
@@ -2170,9 +2172,9 @@ def _card_for_sku(self, sku: str) -> Locator:
 
 `named()` sets `loc._fw_name = label` (in `try/except`) and returns the
 **same** locator unchanged — a transparent pass-through, safe to wrap
-around any expression.  There are **13** such BUILDER call sites (9 in v1
-`pages/`, 4 in `pages/versions/v2/`), each a dynamic per-row / per-SKU
-lookup — plus a handful of non-builder ones described below.
+around any expression.  Such BUILDER call sites are the dynamic per-row /
+per-SKU lookups, in `pages/` and its v2 overrides — plus a handful of
+non-builder ones described below.
 
 **Selector escaping for the runtime value.**  The interpolated runtime value
 goes through `utils/selector_escape.py`: **XPath** template slots are
@@ -2220,7 +2222,7 @@ fall back to a bare selector on the very locator you bothered to name.
 inherits the **receiver's** name.
 
 **Pinned by** `infrastructure/action_logging.py::named` / `_carry` /
-`_mk_derive`, and the 13 builder methods (e.g. `pages/catalog_page.py`,
+`_mk_derive`, and the builder methods (e.g. `pages/catalog_page.py`,
 `pages/cart_page.py`, `pages/versions/v2/product_page.py`).
 
 ---
@@ -2242,6 +2244,10 @@ removed).  The guard converts that into an immediate, self-describing
 failure at the navigation boundary.  The `>= 400` threshold catches any
 4xx/5xx.
 
+**A click has the same guard, for 5xx only.**  `_click_and_load` raises
+`NavigationHTTPError` when the page behind the click answers 500 or more.  A 403
+or 404 is left alone there: a test of a refusal may click its way to one.
+
 **Why a dedicated `NavigationHTTPError` subclass.**  It lets a caller
 distinguish an **environment** failure (SUT down / route gone) from a
 plain `RuntimeError` (a programmer-contract violation like a missing
@@ -2250,7 +2256,8 @@ Subclassing `RuntimeError` rather than `Exception` keeps existing broad
 `except RuntimeError` handlers catching it — it narrows intent without
 breaking anyone who already catches the base.
 
-**Pinned by** `core/base_page.py::NavigationHTTPError` + `open()`.
+**Pinned by** `core/base_page.py::NavigationHTTPError` + `open()`, and
+`tests/unit/test_click_and_load_units.py`.
 
 ---
 
@@ -2264,7 +2271,7 @@ each mapping to a distinct kind of wait:
 | Tier (`FW_*`) | Default | For |
 |---|--:|---|
 | `probe_timeout` | 2 s | shortest — optional / expected-absent element probes; **also the post-goto landing grace inside `navigate_to_and_wait`**, so a mis-landing fails after ~2 s, not 30 s |
-| `default_timeout` | 5 s | ordinary ACTIONS (per-page `set_default_timeout`) |
+| `default_timeout` | 5 s | ordinary ACTIONS, and `wait_for` / `expect_popup` / `expect_response` without a `timeout=` (per-page `set_default_timeout`).  For a click that loads a document it covers the click alone: `_click_and_load` waits for the document in the navigation tier |
 | `assertion_timeout` | 30 s | session-global `expect(...)` default, bound once in conftest; per-assertion `timeout=` overrides locally |
 | `page_load_timeout` | 30 s | every NAVIGATION: bound per page via `set_default_navigation_timeout`, so bare `wait_for_url` / `wait_for_load_state` / `go_back` inherit it, plus `goto` (open) and `wait_for_page_load()` / `wait_for_network_idle()` when called with no arg (they now default to this tier, not the 5 s action default).  **Not** `navigate_to_and_wait`'s landing grace — that one is on the probe tier, so raising `FW_PAGE_LOAD_TIMEOUT` will not extend it |
 
@@ -2380,7 +2387,7 @@ use the `probe` tier via actions or pass an explicit short `timeout=`.
 `tests/conftest.py` wraps `playwright.sync_api.expect` in `_ExpectProxy`
 (gated on `log_actions`): calling `expect(locator)` builds the assertion
 object and wraps it in `AssertionsProxy` (below); each matcher call then logs
-`Expect [label] …`.
+`Expect [label] …`.  `expect(page)` is wrapped the same way, with the label `page`.
 Crucially its `__getattr__` **forwards every other attribute** — notably
 `set_options`, which the session `settings` fixture calls — to the real
 `expect`.  A proxy that forwarded only `__call__` would break the
@@ -2407,7 +2414,8 @@ plus `on` / `once` / `remove_listener`).  Each matcher logs
 Allure step under `FW_ALLURE_ASSERT_STEPS`, and on failure emits the same
 `… FAILED after Ns:` outcome line the two `Locator` wrappers already did —
 first line only, because a Playwright assertion message carries its own call
-log and that belongs in the report.  The line matters most for a CAUGHT
+log and that belongs in the report, and withheld for a sensitive element,
+because that first line repeats the expected value.  The line matters most for a CAUGHT
 failure, where the test still goes green and the trail would otherwise show
 nothing at all.
 
@@ -2437,7 +2445,8 @@ default-`True`:
 
 - **`FW_LOG_LOCATES`** — logs read/query ops
   (`is_visible` / `is_enabled` / `is_checked` / `count` / `inner_text` /
-  `text_content` / `get_attribute` / `input_value`) at **DEBUG**.  It is
+  `text_content` / `get_attribute` / `input_value` / `all_inner_texts` /
+  `all_text_contents`) at **DEBUG**.  It is
   **auto-suppressed under pytest-xdist** (`under_xdist =
   bool(os.environ.get("PYTEST_XDIST_WORKER"))`): the read trail is the
   fine-grained half — 47% of the lines and 56% of the bytes on a measured
@@ -2565,10 +2574,17 @@ of which the `--reruns=1` decision
 - **`--reruns=1 --reruns-delay=2`** (pytest-rerunfailures) — one
   transient-flake retry with a 2 s delay
   ([§16](#16---reruns1-policy-not-0-not-3)).
-- **`--tracing=retain-on-failure`**, **`--video=retain-on-failure`**,
-  **`--screenshot=only-on-failure`** — capture the expensive artefacts
-  **only** for tests that actually fail, so a green run pays no
-  trace/video cost while a red one keeps full post-mortem material.
+- **`--tracing=retain-on-failure`**, **`--screenshot=only-on-failure`** — a
+  failed test keeps its trace and a screenshot.  Only KEEPING depends on the
+  outcome: the trace is recorded for every test.
+- **`--video=off`** — recording works the same way, so every green test paid for
+  a video nobody would see.  The trace holds each action, the DOM at that moment
+  and its own screenshots, so little is lost.  `--video=retain-on-failure` brings
+  it back for one run; the persistent-profile code and the `no_video` marker
+  serve that case.
+- **`-rfER`** — the run ends with the names of the tests that failed, errored or
+  were rerun.  Without the `R` a test that passed only on the second try was a
+  number in the last line.
 - **`--output=reports/playwright`** — a fixed home for those artefacts,
   redirected into `reports/run_<ts>_<env>/playwright/` when the default
   per-run grouping (`FW_REPORT_PER_RUN_DIR`) is on.
@@ -2595,7 +2611,9 @@ overwrite attempt 1's diagnostics.
 `tests/conftest.py::pytest_runtest_makereport` embeds `report.when` +
 `attempt{execution_count}` + a sanitised nodeid into each artefact's
 suffix, so pytest-rerunfailures retries produce **distinct** screenshot
-/ page-source / console attachments per attempt.  It iterates **all**
+/ page-source / console attachments per attempt.  The `output_path` fixture does
+the same for the trace: the retry writes to a folder ending in `-retry1`, the
+name pytest-playwright itself uses from 0.10 on.  The hook iterates **all**
 open pages of the context (`ctx{i}` tag), not just the active one, so a
 multi-tab flow attaches every surface.
 
@@ -2687,20 +2705,25 @@ manual greps describe as conventions, these tests assert as invariants:
   checked from EVIDENCE — something in the registry came from
   `pages/versions/` — so the module names no page class, and an
   application that ships no version layer skips rather than fails to
-  collect.  This pins
+  collect.  A class there without `@version_page`, or a misspelled override,
+  fails by name; the import-time sweep only warns.  This pins
   [§3](#3-pagefactory--version_page--autodiscovery--sanity-sweep).
 - **`tests/test_marker_taxonomy.py`** — proves every `tests/e2e/` test
   carries **at least one run marker** (today `smoke` / `regression`) and
   that every programmatically-added marker is registered in `pytest.ini`
   (unregistered auto-markers `INTERNALERROR` collection under
   `--strict-markers`).  This pins the marker discipline of
-  [§9](#9-destructive--parallel_safe-markers--two-phase-ci).
+  [§9](#9-destructive--parallel_safe-markers--two-phase-ci).  It also reports a
+  test pytest never collects (`cart_test.py`, `class CartTest`): it would be
+  missing from every run without a word.
 - **`tests/test_layer_contract.py`** — walks the AST of `pages/`,
   `workflows/` and `core/` and proves none of them ever `assert`s, and of `workflows/` +
   `tests/e2e/` and proves neither builds a `Locator` (`.locator(...)`,
   `get_by_*`) or calls `expect(...)`.  A third rule enforces the layer
   table's "May call" column as an import allowlist over `pages/`, catching a
-  page that imports `workflows/` even lazily inside a method.  The first two are
+  page that imports `workflows/` even lazily inside a method.  A fourth keeps
+  `core/`, `utils/`, `infrastructure/` and `config/` from importing the layers a
+  new project replaces.  The first two are
   the two greps
   [§6](#6-strict-pom-layer-contract--tests-assert-on-page-object-snapshots)
   prints as manual PowerShell — rule 1 **widened**, sweeping `core/` as well,
@@ -2714,7 +2737,9 @@ manual greps describe as conventions, these tests assert as invariants:
   — framework plumbing, not the test layer the contract governs.
   (`conftest.py` wraps `expect` for action logging, but through a proxy rather
   than a call the AST would flag, so it is out of scope by construction rather
-  than by exemption.)
+  than by exemption.)  A last rule covers what a Playwright tutorial teaches
+  first, `page.click("#x")` and its siblings: a selector given straight to the
+  page has no getter, so no name in the log and no v2 override.
 - **`tests/test_named_timeout_tiers.py`** — walks the AST of `pages/`,
   `workflows/`, `core/`, `utils/` and `tests/e2e/` and proves no waiting site
   spells its duration as a number: not in `timeout=` / `…_timeout=` /
@@ -2728,15 +2753,17 @@ manual greps describe as conventions, these tests assert as invariants:
   `__init__`) never writes a selector itself, so a v2 override replaces a
   getter instead of copying a method body.
 - **`tests/test_assertion_strength.py`** — an e2e test can fail: it asserts
-  something, it does not assert nothing but a widget's presence, and it never
-  compares a reading with itself.
+  something, it does not assert nothing but a widget's presence, it never
+  compares a reading with itself, and no assertion is a constant, a method
+  without its `()`, or has its failure swallowed.
 - **`tests/test_wiring_contract.py`** — the mechanisms that would otherwise pass
   while checking nothing: package `__init__.py`s for the pkgutil sweeps, the
   guards' scan roots, reads of `Settings` attributes that do not exist, and the
   keys every environment entry must carry.
 - **`tests/test_readiness_contract.py`** — every `PATH` page waits on its own
-  anchor ([§5](#5-__init_subclass__-readiness-sweep--path-sentinel)), and every
-  navigation returns through that wait.
+  anchor ([§5](#5-__init_subclass__-readiness-sweep--path-sentinel)), every
+  navigation returns through that wait, and a native `.click()` whose next wait
+  is a URL or the page title is reported: it should be `_click_and_load`.
 - **`tests/test_test_case_corpus.py`** — the manual cases in `test-cases/` keep
   their parsed header, and a case and the e2e test that automates it name each
   other (**Automated by:** one way, `@allure.testcase` the other) with
@@ -2751,7 +2778,10 @@ manual greps describe as conventions, these tests assert as invariants:
   the framework machinery itself: action-logging label/mask behaviour, the
   `open()` HTTP-status guard (`NavigationHTTPError`) + `collect_artifact_pages`
   (`test_base_page_units.py`), the destructive-name heuristic, and the
-  Settings knobs/validators.
+  Settings knobs/validators.  `test_conftest_wiring_units.py` asks the question
+  the others cannot: is the mechanism still plugged in?  It runs the real hooks
+  and fixture bodies of `conftest.py` on doubles, because a unit test of a
+  function stays green after the line that calls it is deleted.
 
 **They are OPT-IN, and CI needs its own step for them.**  Running in CI is what
 makes the invariants above real, but they no longer ride along on an e2e run:
@@ -2881,8 +2911,8 @@ half, and handles it the opposite way round: an empty boolean is *dropped*
 rather than refused, because a blank gate falls back to a declared default
 and a blank path has none to fall back to.
 
-**Why it is not verified by the e2e suite.**  Every ShopMock test signs in
-explicitly, so none of these paths is exercised there.  `check_session.py` in
+**Why it is not verified by the e2e suite.**  An ordinary run has all three
+switches off, so none of these paths is exercised there.  `check_session.py` in
 the repo root is the "am I signed in?" probe for exactly that reason, and the
 behaviour is pinned browser-free by
 `tests/unit/test_auth_mechanisms_units.py`.
@@ -2916,7 +2946,13 @@ moving it into `env_config` gave it to every entry point.
   legitimately refuse an unauthenticated `GET /`, and that still proves a
   server is listening.  Treating a 401 as "down" would block exactly the SSO
   targets [§34](#34-three-mutually-exclusive-authentication-mechanisms-all-off-by-default)
-  exists to support.  Only a transport-level failure means down.
+  exists to support.  Only a transport-level failure means down.  A server that
+  ends the TLS handshake is up as well: it wants a client certificate, which
+  this probe does not have and the browser does.  (A tunnel whose application is
+  down looks the same; the run goes on and the warning names both causes.)
+- **The patience mirrors the browser**: the limit is the page-load tier
+  (`FW_PAGE_LOAD_TIMEOUT`).  It used to be a fixed 3 s, which refused to start
+  against an app that needed 5 s for its first answer.
 - **The TLS posture mirrors the browser**, not `urlopen`'s stricter default —
   see [§30](#30-fw_ignore_https_errors--tls-error-tolerance-in-the-context-options-and-the-sut-probe).
   A probe stricter than the thing whose reachability it reports is a false
@@ -2966,7 +3002,7 @@ prevent.
 **The same door, one step deeper: a loadable but UNUSABLE entry.**  Finding the
 `--env` key proves the file parses and the name exists — nothing more.  The
 entry's shape is `Environment.from_dict`'s job (required keys, non-empty values,
-an http(s) `APP_URL`, an email-shaped `USER_EMAIL`), and that had exactly one
+an http(s) `APP_URL`, a well-formed `USER_EMAIL`), and that had exactly one
 call site: the session-scoped `env` fixture, which runs *after* this gate, after
 the SUT probe and after the browser launched.  So the shape error came back as
 the very cascade the paragraph below abolishes for the unloadable case —
@@ -3086,6 +3122,19 @@ refusal for the same reason.
 (The worker check alongside them is a role gate, not an exemption: only the
 controller decides the session's exit code.)
 
+**The same goes for a run that lost only SOME tests to a missing password.**  With
+`TEST_ADMIN_PASSWORD` missing the customer tests pass, about a third of the v2
+tests skip, and plain pytest calls that green.  With `TEST_PASSWORD` missing one
+API or framework test in the same run is enough for the same green.
+`_missing_passwords` turns both into exit 4.  It looks for the sentence
+`TEST_…PASSWORD environment variable is not set` in the skip reasons, so a fixture
+for a role a project adds is covered when it skips with the same words.  A run
+without those tests is a legitimate choice, but it is made by selection
+(`-m "not admin"`, a marker added to every test that reaches
+`require_admin_credentials`; `-m "not e2e"`), not by a variable somebody forgot.
+An environment that declares no `ADMIN_EMAIL` says there is no admin, and stays
+at 0.
+
 **Why `USAGE_ERROR` and not `TESTS_FAILED`.**  Nothing failed; the run was
 started wrong.  Sharing the code with §35 gives CI a clean split: **4** means
 "you invoked this wrong", **1** means "the SUT is broken".
@@ -3180,17 +3229,18 @@ is marked `close failed …s` there, so its time is not charged to the video
 copy that follows.
 
 **The accepted risk, stated precisely.**  `_artifacts_recorder` is
-underscore-private surface and the dependency range is wide
-(`pytest-playwright>=0.6,<1.0`).  A *rename* is the benign case: the `context`
+underscore-private surface, which is one reason `pytest-playwright` is held to
+the tested minor version.  A *rename* is the benign case: the `context`
 fixture requests it by name, so the fixture would simply not resolve and every
 browser test would error at setup — loud, immediate, unmissable.  The dangerous
 case is **semantic drift**: the names survive but the behaviour moves — the
 plugin stops injecting `record_video_dir`, or its recorder stops starting the
 trace on a context handed to it.  Nothing would fail; the artefacts would just
 stop appearing, which is the silent loss this section exists to end.  Hence a
-guard suite that asserts the semantics as well as the symbols, and a `pip freeze`
-lockfile on CI as the complementary half — recommended, not shipped (README,
-CI hints): the guard detects drift, the lockfile prevents it.
+guard suite that asserts the semantics as well as the symbols where it can (that
+the recorder really starts the trace is only seen in a browser run), and the
+version limit as the complementary half: the guard detects drift, the limit
+prevents it.
 
 **Artefacts under a profile carry a live session** — DOM snapshots of a
 signed-in application, cookies and tokens in the trace's network panel, the video
@@ -3257,15 +3307,10 @@ let a `TypeError` from our own signature surface.
 — passed, failed, skipped — returning pytest's own short letters (`.` / `F` /
 `s`) and verbose words (`PASSED` / `FAILED` / `SKIPPED`), with ANSI colour added
 to the word **only when pytest's own terminal writer reports markup is enabled**.
-Every other phase returns `None`, which hands the outcome back to pytest.
-
-Colour is the hook's only real contribution, and the three-outcome scope is a
-LIMIT worth knowing rather than a claim of completeness: an `xfail` arrives as a
-call-phase report with `skipped=True`, so this hook would label it `SKIPPED`
-where pytest says `XFAIL`, losing the distinction.  Nothing in the suite uses
-`xfail` today, which is why it has never shown; add one and this hook needs an
-`xfail`/`xpass` branch, or an early `return None` for reports carrying
-`wasxfail`.
+Every other phase returns `None`, which hands the outcome back to pytest.  So does
+a report carrying `wasxfail`: an `xfail` arrives as a call-phase report with
+`skipped=True`, and labelled `SKIPPED` a known bug looked like a test that did not
+run.  pytest prints its own `XFAIL` / `XPASS` for those.
 
 **Why ask pytest rather than decide.**  The terminal writer has already resolved
 `--color=yes/no/auto` and, under `auto`, whether the stream is a TTY.  Deferring
@@ -3408,7 +3453,8 @@ sentinel is popped in a `finally`, because `_post_process_reports` walks
 
 **Rule.**  `tests/conftest.py::produces_no_report` answers one question —
 *can this invocation finish without writing a single artefact?* — for
-`--collect-only`, `--setup-plan`, `--fixtures` and `--fixtures-per-test`.
+`--collect-only`, `--setup-plan`, `--fixtures`, `--fixtures-per-test`,
+`--markers` and `--help`.
 When it says yes, `pytest_configure` skips the `reports/run_<ts>_<env>/` mkdir,
 the file log handler and the `--html` path.
 
@@ -3648,10 +3694,19 @@ and `wait_for` is a real wait with the page's own timeout.  Whichever branch the
 server rendered, the reader proceeds the moment it exists — and only then takes
 its snapshot.
 
+**A predicate has the same problem and no wait of its own.**  `is_empty()` and
+`has_x()` are snapshots, so on a client-rendered page they answer "no" about data
+that is still loading, and `assert not page.has_x()` always passes.  The page
+template (CONTRIBUTING, section 1) therefore puts the either-branch wait into
+`wait_until_loaded()`, as an `expect` (30 s; `wait_for` has the 5 s of an action),
+with `.filter(visible=True)` before `.first`: an application may keep the empty
+state in the page and only hide it, and `.first` would pick that one.  The
+ShopMock pages do not need it: their documents arrive complete.
+
 **Where it is in use** — five readers across four page objects:
 `pages/catalog_page.py::get_visible_skus` (`#product-grid` vs `#catalog-empty`),
 `pages/orders_page.py::get_visible_order_numbers` (which
-`::get_order_totals` reuses for its own settle),
+`::get_rows` reuses for its own settle),
 `pages/admin_orders_page.py::get_visible_order_numbers` and
 `::get_visible_customer_emails`, and
 `pages/wishlist_page.py::get_visible_skus`.

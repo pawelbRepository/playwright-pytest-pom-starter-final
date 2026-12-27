@@ -16,10 +16,11 @@ A third invariant is carried by the section's layer TABLE rather than by its
 prose — the table's "May call" column is an allowlist:
 
 3. **``pages/`` imports the layer below it, the named leaf helpers and the
-   ``test_data/`` parameter types — and never ``workflows/``.**  The reverse
-   dependency is what ``workflows/checkout_workflow.py`` cites, in a comment, to
-   justify importing a page object at module level instead of lazily.  Nothing
-   checked that reason until rule 3 below.
+   ``test_data/`` parameter types — and never ``workflows/``.**  Workflows
+   import page objects at module level (``workflows/auth_workflow.py``), which
+   works only while no page imports a workflow back.
+4. **``core/``, ``utils/``, ``infrastructure/`` and ``config/`` import nothing
+   above them** — no page, workflow, test or test data.
 
 The register's *guard + unit test suite as enforced invariants* section states
 the reason this file exists: *"a convention documented in this file but checked
@@ -81,6 +82,9 @@ _PAGES_IMPORT_ALLOWLIST = frozenset({
     "infrastructure.action_logging",
     "test_data.checkout_types",
 })
+# Rule 4 — the shared packages below the pages, and what they never import.
+_BASE_DIRS = ("core", "utils", "infrastructure", "config")
+_ABOVE_THE_BASE = ("pages", "workflows", "tests", "test_data")
 # Top-level package names that are OURS. An import whose root is not here is a
 # third-party or stdlib import and out of this rule's scope.
 _INTRA_REPO_ROOTS = (
@@ -156,8 +160,8 @@ def _locator_api_breach(node: ast.AST) -> str | None:
         return "expect(...)"
     if isinstance(func, ast.Attribute):
         attr = func.attr
-        if attr == "locator":
-            return ".locator(...)"
+        if attr in ("locator", "frame_locator"):
+            return f".{attr}(...)"
         if attr.startswith("get_by_"):
             return f".{attr}(...)"
         # ``pw.expect(...)`` — the same breach reached through the module rather
@@ -172,7 +176,115 @@ def _locator_api_breach(node: ast.AST) -> str | None:
         # someone routing around it, who could equally call through a variable.
         if attr == "expect":
             return "expect(...) via attribute"
+        if attr == "soft" and ast.unparse(func.value).split(".")[-1] == "expect":
+            return "expect.soft(...)"
     return None
+
+
+# ``page.click("#x")`` and its relatives: Playwright methods of ``Page`` that take
+# the selector themselves, so no getter ever names the element.
+_PAGE_SELECTOR_METHODS = frozenset({
+    "check", "click", "dblclick", "dispatch_event", "drag_and_drop",
+    "eval_on_selector", "eval_on_selector_all", "fill", "focus", "get_attribute",
+    "hover", "inner_html", "inner_text", "input_value", "is_checked", "is_disabled",
+    "is_editable", "is_enabled", "is_hidden", "is_visible", "press",
+    "query_selector", "query_selector_all", "select_option", "set_checked",
+    "set_input_files", "tap", "text_content", "type", "uncheck", "wait_for_selector",
+})
+_PAGE_SELECTOR_DIRS = ("pages", "workflows", "core", "tests/e2e")
+
+
+def _page_selector_call(node: ast.AST) -> str | None:
+    """``page.click("#x")`` / ``self.page.fill(selector=…)``, else ``None``.
+
+    Only with a selector: ``page.fill(email=…)`` on a page object that happens to
+    be called ``page`` is not one, and ``page.keyboard.press`` has another receiver.
+    """
+    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr in _PAGE_SELECTOR_METHODS):
+        return None
+    owner = node.func.value
+    name = owner.attr if isinstance(owner, ast.Attribute) else getattr(owner, "id", None)
+    if name not in ("page", "_page", "pw_page"):
+        return None
+    if not node.args and not any(kw.arg == "selector" for kw in node.keywords):
+        return None
+    return f"page.{node.func.attr}(<selector>)"
+
+
+def test_no_layer_acts_on_page_with_a_selector() -> None:
+    """Rule 2b: elements are Locators from named getters, never ``page.click("#x")``."""
+    offenders = [
+        f"{_rel(path)}:{node.lineno}: {what}"
+        for rel_dir in _PAGE_SELECTOR_DIRS
+        for path in _python_files(rel_dir)
+        for src_lines in [_lines(path)]
+        for node in ast.walk(ast.parse("\n".join(src_lines), filename=str(path)))
+        if (what := _page_selector_call(node)) and not _allowed(src_lines, node)
+    ]
+    assert not offenders, (
+        "An action or a read called on `page` with a selector. Declare the element "
+        "as a named @property returning self.page.locator(...) in its page object "
+        "and act on that: the getter is what the action log names and what a v2 "
+        "override replaces. Offenders:\n  " + "\n  ".join(offenders)
+    )
+
+
+def _foreign_private(node: ast.AST) -> str | None:
+    """``cart._rows``: a private attribute of anything but ``self`` / ``cls``."""
+    if not (isinstance(node, ast.Attribute) and node.attr.startswith("_") and not node.attr.startswith("__")):
+        return None
+    owner = ast.unparse(node.value)
+    if owner in ("self", "cls", "super()", "type(self)", "self.__class__"):
+        return None
+    if owner.isidentifier() and owner[0].isupper():
+        return None  # a constant of a class, read by the class name
+    if node.attr in ("_replace", "_asdict", "_fields", "_make"):
+        return None  # the public API of a namedtuple
+    return ast.unparse(node)
+
+
+def test_nobody_uses_private_attributes_of_another_object() -> None:
+    """Rule 2c: a page's getters are its own; tests and workflows call its methods."""
+    offenders = [
+        f"{_rel(path)}:{node.lineno}: {what}"
+        for rel_dir in ("pages", *_LOCATOR_FREE_DIRS)
+        for path in _python_files(rel_dir)
+        for src_lines in [_lines(path)]
+        for node in ast.walk(ast.parse("\n".join(src_lines), filename=str(path)))
+        if (what := _foreign_private(node)) and not _allowed(src_lines, node)
+    ]
+    assert not offenders, (
+        "A private attribute of another object. The getters of a page object are "
+        "private so that its markup can change in one file: add a public method "
+        "there that acts or reads, and call that. Offenders:\n  " + "\n  ".join(offenders)
+    )
+
+
+def test_the_locator_detector_on_hand_written_code() -> None:
+    source = "page.locator('a')\npage.frame_locator('b')\npage.get_by_role('c')\nexpect(x)\nexpect.soft(x)\ncart.get_rows()\n"
+    hits = sorted(n.lineno for n in ast.walk(ast.parse(source)) if _locator_api_breach(n))
+    assert hits == [1, 2, 3, 4, 5], hits
+
+
+def test_the_private_attribute_detector_on_hand_written_code() -> None:
+    source = (
+        "cart._rows.count()\nself.flash._any\nself._rows.count()\ncls._x\n"
+        "super()._open()\ncart.__class__\ncart.rows\nCartPage._RE\nself.__class__._RE\nrow._replace(a=1)\n"
+    )
+    hits = sorted(n.lineno for n in ast.walk(ast.parse(source)) if _foreign_private(n))
+    assert hits == [1, 2], hits
+
+
+def test_the_page_selector_detector_on_hand_written_code() -> None:
+    source = (
+        "page.click('#a')\nself.page.fill('#b', 'x')\nself._page.inner_text(selector='#c')\n"
+        "page.wait_for_selector(css)\n"
+        "self._button.click()\npage.keyboard.press('Enter')\npage.locator('#d').fill('x')\n"
+        "page.fill(email='a@b.c')\npage.is_visible()\npage.goto(url)\n"
+    )
+    hits = sorted(n.lineno for n in ast.walk(ast.parse(source)) if _page_selector_call(n))
+    assert hits == [1, 2, 3, 4], hits
 
 
 def test_workflows_and_e2e_tests_never_build_locators() -> None:
@@ -234,10 +346,8 @@ def test_pages_import_only_the_layer_table_allowlist() -> None:
     already carries deliberate lazy intra-package imports (the navigator idiom
     returning the next page), so one more would look like the others.
 
-    It also protects a comment in the tree.  ``workflows/checkout_workflow.py``
-    imports ``CheckoutShippingPage`` at MODULE level and justifies it with "no
-    such cycle exists here — ``pages/`` never imports ``workflows/``".  That
-    reason was true and unchecked; this makes it checked.
+    It also keeps the module-level page imports in ``workflows/`` safe: they
+    would become an import cycle the day a page imports a workflow.
     """
     offenders: list[str] = []
     scanned = 0
@@ -266,8 +376,48 @@ def test_pages_import_only_the_layer_table_allowlist() -> None:
         "(utils.money / utils.selector_escape / utils.text_match / "
         "infrastructure.action_logging) and the test_data/ parameter types — "
         "nothing else. A page importing workflows/ inverts the layer model and "
-        "invalidates the comment that justifies the module-level import in "
-        "workflows/checkout_workflow.py (INTENTIONAL_DECISIONS.shared.md, "
+        "turns the module-level page imports in workflows/ into a cycle "
+        "(INTENTIONAL_DECISIONS.shared.md, "
         "'Strict POM layer contract' — the 'May call' column). Offenders:\n  "
         + "\n  ".join(offenders)
     )
+
+
+def _upward_imports(node: ast.AST) -> list[str]:
+    """The modules of a higher layer this import names.  A relative import stays in its package."""
+    if isinstance(node, ast.ImportFrom):
+        modules = [node.module] if node.module and not node.level else []
+    else:
+        modules = [alias.name for alias in node.names] if isinstance(node, ast.Import) else []
+    return [module for module in modules if module.split(".")[0] in _ABOVE_THE_BASE]
+
+
+def test_the_base_imports_no_page_workflow_or_test() -> None:
+    """Rule 4: also not lazily inside a function.  Another project keeps these
+    packages and deletes the pages of this one: such an import breaks there."""
+    offenders = [
+        f"{_rel(path)}:{node.lineno}: {module}"
+        for rel_dir in _BASE_DIRS
+        for path in _python_files(rel_dir)
+        for src_lines in [_lines(path)]
+        for node in ast.walk(ast.parse("\n".join(src_lines), filename=str(path)))
+        for module in _upward_imports(node)
+        if not _allowed(src_lines, node)
+    ]
+    assert not offenders, (
+        f"{', '.join(_BASE_DIRS)} are shared by every project and import nothing from "
+        f"{', '.join(_ABOVE_THE_BASE)}. Pass the value in, or move the code up to the "
+        "layer that needs it. Offenders:\n  " + "\n  ".join(offenders)
+    )
+
+
+def test_the_upward_import_detector_on_hand_written_code() -> None:
+    source = (
+        "import pages.cart_page\nfrom workflows import auth_workflow\n"
+        "def f():\n    from tests.conftest import env\n"
+        "import json, test_data.users\n"
+        "from .types import AppVersion\nfrom core.types import Browser\nimport pytest\n"
+        "from testing.tools import x\nimport pages_api\n"
+    )
+    hits = sorted(n.lineno for n in ast.walk(ast.parse(source)) if _upward_imports(n))
+    assert hits == [1, 2, 4, 5], hits

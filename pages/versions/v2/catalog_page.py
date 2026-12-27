@@ -115,12 +115,12 @@ class V2CatalogPage(CatalogPage):
 
     @allure.step("Click Apply filters")
     def click_apply_filters(self) -> "V2CatalogPage":
-        self._filter_apply.click()
+        self._click_and_load(self._filter_apply)
         expect(self._title).to_be_visible()
         return self
 
     @allure.step("Click Reset filters")
     def click_reset_filters(self) -> "V2CatalogPage":
-        self._filter_reset.click()
+        self._click_and_load(self._filter_reset)
         expect(self._title).to_be_visible()
         return self

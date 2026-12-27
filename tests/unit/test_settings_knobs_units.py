@@ -10,7 +10,7 @@ import allure
 import pytest
 
 from config.settings import Settings
-from core.types import Browser
+from core.types import AppVersion, Browser
 
 
 @allure.epic("Framework")
@@ -33,6 +33,16 @@ class TestAssertionTimeoutTier:
     def test_cannot_exceed_page_load(self):
         with pytest.raises(ValueError, match="assertion_timeout"):
             Settings(assertion_timeout=45.0, page_load_timeout=30.0)
+
+
+@allure.epic("Framework")
+@allure.feature("Settings knobs (timeouts are seconds)")
+class TestTimeoutRange:
+    @pytest.mark.regression
+    @pytest.mark.parametrize("value", [0, -1, float("nan"), float("inf"), 5000])
+    def test_a_value_that_cannot_be_seconds_is_rejected(self, value):
+        with pytest.raises(ValueError, match="at most 600 SECONDS"):
+            Settings(page_load_timeout=value)
 
 
 @allure.epic("Framework")
@@ -294,7 +304,7 @@ class TestReplacedLaunchArgsMirrorsEveryOption:
         )
         saved = current_settings()
         try:
-            return conftest.settings.__wrapped__(request, {"APP_VERSION": "2.0"})
+            return conftest.settings.__wrapped__(request, {"APP_VERSION": next(iter(AppVersion)).value})
         finally:
             reset_settings()
             if saved is not None:
@@ -379,6 +389,44 @@ class TestReplacedLaunchArgsMirrorsEveryOption:
         cfg = self._drive_settings_fixture({"--slowmo": slowmo})
         assert cfg.slow_mo_ms == slowmo
         assert build_launch_args(cfg).get("slow_mo") == expected
+
+
+@allure.epic("Framework")
+@allure.feature("Window and sandbox reach the browser")
+class TestWindowAndSandbox:
+    @pytest.mark.regression
+    @pytest.mark.parametrize(("knobs", "arg"), [
+        ({"headless": False}, "--start-maximized"),
+        ({"headless": True}, "--window-size=800,600"),
+        ({"in_container": True}, "--disable-dev-shm-usage"),
+        ({"browser": Browser.FIREFOX}, "--width=800"),
+        ({"browser": Browser.FIREFOX}, "--height=600"),
+    ])
+    def test_launch_argument(self, knobs, arg):
+        from infrastructure.browser_manager import build_launch_args
+
+        assert arg in build_launch_args(Settings(window_width=800, window_height=600, **knobs))["args"]
+
+    @pytest.mark.regression
+    def test_the_sandbox_is_off_only_in_a_container(self):
+        from infrastructure.browser_manager import build_launch_args
+
+        assert build_launch_args(Settings(in_container=True))["chromium_sandbox"] is False
+        assert build_launch_args(Settings(in_container=False))["chromium_sandbox"] is True
+
+    @pytest.mark.regression
+    def test_firefox_gets_its_preferences(self):
+        from infrastructure.browser_manager import build_launch_args
+
+        prefs = build_launch_args(Settings(browser=Browser.FIREFOX))["firefox_user_prefs"]
+        assert prefs["signon.rememberSignons"] is False
+
+    @pytest.mark.regression
+    def test_a_visible_window_sets_the_page_size(self):
+        from infrastructure.browser_manager import build_context_args
+
+        headed = build_context_args(Settings(headless=False))
+        assert headed["no_viewport"] is True and "viewport" not in headed
 
 
 @allure.epic("Framework")

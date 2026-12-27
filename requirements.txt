@@ -1,6 +1,10 @@
-playwright>=1.62,<2.0
+# Playwright and its pytest plugin are held to the tested minor version: newer
+# ones change what the framework copies from them (the Chromium feature list, the
+# launch fixture).  To raise them: change both files, run `pytest -m framework`
+# and do what the failing guards say.
+playwright>=1.62,<1.63
 pytest>=9.0,<10.0
-pytest-playwright>=0.6,<1.0
+pytest-playwright>=0.9,<0.10
 pydantic>=2.12,<3.0
 pydantic-settings>=2.13,<3.0
 # Direct dependency since conftest loads the repo-root ``.env`` into

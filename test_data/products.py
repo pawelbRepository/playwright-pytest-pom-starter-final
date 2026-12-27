@@ -19,6 +19,7 @@ import time
 SKU_WIRELESS_MOUSE = "SKU-001"
 SKU_MECHANICAL_KEYBOARD = "SKU-002"
 SKU_MONITOR_27 = "SKU-003"
+SKU_HEADPHONES = "SKU-005"
 SKU_COFFEE_MUG = "SKU-008"
 SKU_NOTEBOOK_A5 = "SKU-009"
 
@@ -30,6 +31,7 @@ PRODUCT_NAMES: dict[str, str] = {
     SKU_WIRELESS_MOUSE: "Wireless Mouse",
     SKU_MECHANICAL_KEYBOARD: "Mechanical Keyboard",
     SKU_MONITOR_27: '27" Monitor',
+    SKU_HEADPHONES: "Noise-Cancelling Headphones",
     SKU_COFFEE_MUG: "Coffee Mug",
     SKU_NOTEBOOK_A5: "Notebook A5",
 }

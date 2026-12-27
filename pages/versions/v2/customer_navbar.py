@@ -53,7 +53,7 @@ class V2CustomerNavbar(CustomerNavbar):
     def click_wishlist(self) -> "WishlistPage":
         from pages.wishlist_page import WishlistPage
 
-        self._wishlist_link.click()
+        self._click_and_load(self._wishlist_link)
         wishlist = PageFactory.create(WishlistPage, self.page)
         self.page.wait_for_url(f"**{wishlist.PATH}")
         return wishlist.wait_until_loaded()
@@ -63,7 +63,7 @@ class V2CustomerNavbar(CustomerNavbar):
         from pages.change_password_page import ChangePasswordPage
 
         self._open_user_menu()
-        self._menu_change_password.click()
+        self._click_and_load(self._menu_change_password)
         change_password = PageFactory.create(ChangePasswordPage, self.page)
         self.page.wait_for_url(f"**{change_password.PATH}")
         return change_password.wait_until_loaded()

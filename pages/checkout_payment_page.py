@@ -72,7 +72,7 @@ class CheckoutPaymentPage(BasePage):
         """Submit payment form → sync on review step before returning."""
         from pages.checkout_review_page import CheckoutReviewPage
 
-        self._submit_button.click()
+        self._click_and_load(self._submit_button)
         review = PageFactory.create(CheckoutReviewPage, self.page)
         self.page.wait_for_url(f"**{review.PATH}")
         return review.wait_until_loaded()

@@ -113,6 +113,6 @@ class CatalogPage(BasePage):
         # 1920x1080 window; Playwright auto-scrolls on click — the explicit
         # hint documents intent and survives viewport changes.
         view.scroll_into_view_if_needed()
-        view.click()
+        self._click_and_load(view)
         self.page.wait_for_url("**/product/**")
         return PageFactory.create(ProductPage, self.page).wait_until_loaded()

@@ -22,6 +22,7 @@ affected cases change with it.
 test-cases/
 ├── README.md
 ├── stories/
+│   ├── TEMPLATE.md                              # copy it for a new story
 │   └── SM-US-01-checkout-and-order-history.md   # one user story per file
 └── SM-TC-001.md                                  # one test case per file
 ```
@@ -39,7 +40,9 @@ test-cases/
 The title line `# SM-US-NN - Title`, an **Applies to:** line naming the
 ShopMock version(s), the "As a … I want … so that …" sentence, the numbered
 acceptance criteria **AC1**, **AC2**, … under `## Acceptance criteria`, and one
-**Out of scope:** line.
+**Out of scope:** line. Two more lines when there is something to put there:
+**Tracker:**, a link to the ticket, and **Open questions:**, what the product
+owner has not decided yet. `stories/TEMPLATE.md` is the empty form.
 
 ## Case file
 
@@ -65,7 +68,8 @@ shape — one per line, a blank line between them:
 - **Title** — `SM-TC-NNN - Feature - Aspect`. Feature and Aspect describe the
   case's scope; the effect sentence belongs to the test's `@allure.story`.
 - **Story** — a link to the story file, then the acceptance criteria the case
-  covers.
+  covers. When the story lives only in a tracker, the link goes there:
+  `[SHOP-17](https://…) — AC1`.
 - **Automated by** — the pytest node id of the one test whose steps and
   assertions match the case, in backticks and without a parametrization
   suffix such as `[chromium]`. A case no test performs reads
@@ -77,7 +81,8 @@ shape — one per line, a blank line between them:
   products, categories, orders, or the cart or wishlist of a seeded customer),
   `parallel_safe` when it changes only entities it creates for itself, and
   `read-only` when it changes nothing. The first two mean what the markers of
-  the same name mean in `pytest.ini`.
+  the same name mean in `pytest.ini`; a test marked `read_only`, or with none of
+  the three, is `read-only`.
 
 Below the header comes the steps table, `| Step | Action | Expected Result |`.
 Step 1 is always the preconditions; every later step is an action with a
@@ -110,7 +115,7 @@ automated only — it is not folded into a case whose test does not perform it.
 | [SM-TC-007](SM-TC-007.md) | Coupons - Remove Coupon | SM-US-02 | yes |
 | [SM-TC-008](SM-TC-008.md) | Wishlist - Persistence Across Sign-Out | SM-US-03 | yes |
 | [SM-TC-009](SM-TC-009.md) | Wishlist - Remove from My Wishlist | SM-US-03 | yes |
-| [SM-TC-010](SM-TC-010.md) | Wishlist - Separate per Customer | SM-US-03 | no |
+| [SM-TC-010](SM-TC-010.md) | Wishlist - Separate per Customer | SM-US-03 | yes |
 | [SM-TC-011](SM-TC-011.md) | User Block - Blocked Customer Sign-In | SM-US-04 | yes |
 | [SM-TC-012](SM-TC-012.md) | Order Status - Shipped, Delivered and Final | SM-US-05 | yes |
 | [SM-TC-013](SM-TC-013.md) | Order Status - Cancel a Paid Order | SM-US-05 | yes |
@@ -126,16 +131,13 @@ covered by the case(s) whose **Story:** line names it.
 
 - AC2, the content of the confirmation page — automated only, by
   `tests/e2e/test_checkout.py::TestCheckout::test_customer_can_complete_checkout`.
-  On v1 that test fails on purpose: its page object carries one of the two
-  seeded teaching defects (root `README.md`, "Seeded defects"). The app itself
-  shows the total correctly.
 - AC4, the empty cart after the order — automated only, by
   `tests/e2e/test_checkout.py::TestCheckout::test_cart_is_empty_after_successful_checkout`.
-- AC7, the free delivery methods — no case pins it. On v2,
+- AC7, the free delivery methods — automated only, on v2:
   `tests/e2e/test_checkout.py::TestCheckout::test_customer_can_complete_checkout`
-  reads the total with **Standard delivery** (automated only); nothing uses
-  **Local pickup**. The case to add is SM-TC-002's shape with Local
-  pickup, expecting a total equal to the cart's.
+  reads the total with **Standard delivery**, and
+  `tests/e2e/test_checkout.py::TestCheckout::test_local_pickup_is_free` with
+  **Local pickup**.
 
 **SM-US-02**
 

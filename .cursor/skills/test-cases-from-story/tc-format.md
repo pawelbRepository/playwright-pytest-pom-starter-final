@@ -90,7 +90,7 @@ bullet below and the ID prefix `SKILL.md`, "Another application".
 - **Automated by** — the pytest node id of the ONE test that performs the
   case's steps and asserts its expected results, in backticks, without a
   parametrization suffix such as `[chromium]`. Otherwise
-  `not automated — ` and a one-clause reason (SM-TC-010, SM-TC-014). A case
+  `not automated — ` and a one-clause reason (SM-TC-014). A case
   that asserts more than its twin is not automated by it. A case that merges
   checks the suite spreads over several tests is automated by none of them:
   either name in the reason which tests cover which part, or keep the second
@@ -98,8 +98,9 @@ bullet below and the ID prefix `SKILL.md`, "Another application".
   elsewhere — the corpus does the latter (`test-cases/README.md`, "One
   automated test per case").
 - **Version** — ShopMock: `v1, v2` only when both template folders render
-  every control the case uses. Another application: the environment the case
-  was checked on (`QA`).
+  every control the case uses. Another application: a name from `_VERSIONS` in
+  `tests/test_test_case_corpus.py` for a case kept in `test-cases/`; for a case
+  that goes only to a tracker, the environment it was checked on (`QA`).
 - **Suite**, **Priority**, **Mutates** — as in the review table, without the
   reason.
 
@@ -344,8 +345,8 @@ Not covered:
   - Blocking a customer who is already signed in — the app checks the block
     only at sign-in, and the story does not say whether an open session should
     end. Open question for the PO.
-  - Local pickup adding nothing to the total — no step reads the total with it;
-    the case to add has the Express case's shape with Local pickup.
+  - Local pickup adding nothing to the total — automated only, by
+    tests/e2e/test_checkout.py::TestCheckout::test_local_pickup_is_free.
   - An unknown coupon code — automated only, by
     tests/e2e/test_v2_coupons.py::TestV2Coupons::test_invalid_coupon_rejected;
     it shares the deactivated-code case's oracle.

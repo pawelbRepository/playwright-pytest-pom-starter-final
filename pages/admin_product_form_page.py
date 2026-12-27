@@ -17,6 +17,7 @@ from playwright.sync_api import Locator, Page, expect
 
 from core.base_page import BasePage
 from core.page_factory import PageFactory
+from infrastructure.action_logging import reader_step
 from pages.components.admin_navbar import AdminNavbar
 from pages.components.flash_messages import FlashMessages
 
@@ -101,6 +102,10 @@ class AdminProductFormPage(BasePage):
         self._stock.fill(str(value))
         return self
 
+    @reader_step("Get description field")
+    def get_description(self) -> str:
+        return self._description.input_value()
+
     # ── Composite fill ───────────────────────────────────────
 
     @allure.step("Fill product form")
@@ -133,7 +138,7 @@ class AdminProductFormPage(BasePage):
         """
         from pages.admin_products_page import AdminProductsPage
 
-        self._save_button.click()
+        self._click_and_load(self._save_button)
         products = PageFactory.create(AdminProductsPage, self.page)
         self.page.wait_for_url(f"**{products.PATH}")
         return products.wait_until_loaded()
@@ -141,7 +146,7 @@ class AdminProductFormPage(BasePage):
     @allure.step("Click Save (expecting failure)")
     def click_save_expecting_failure(self) -> "AdminProductFormPage":
         """Submit and expect to stay on the form (validation error)."""
-        self._save_button.click()
+        self._click_and_load(self._save_button)
         expect(self._sku).to_be_visible()
         return self
 
@@ -157,7 +162,7 @@ class AdminProductFormPage(BasePage):
         """
         from pages.admin_products_page import AdminProductsPage
 
-        self._cancel_button.click()
+        self._click_and_load(self._cancel_button)
         products = PageFactory.create(AdminProductsPage, self.page)
         self.page.wait_for_url(f"**{products.PATH}")
         return products.wait_until_loaded()

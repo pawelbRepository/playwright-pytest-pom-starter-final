@@ -85,35 +85,27 @@ class AdminLoginPage(BasePage):
         server re-renders /admin/login with a flash and the dashboard URL
         wait times out.  This method is the HAPPY-PATH entry: its one
         caller (``workflows/auth_workflow.py::login_as_admin``) expects a
-        landing and does not inspect the flash.  Use
-        ``sign_in_expecting_failure`` for the rejection path.
+        landing.  Use ``sign_in_expecting_failure`` for the rejection path.
         """
         from pages.admin_dashboard_page import AdminDashboardPage
 
         self._email_field.fill(email)
         self._password_field.fill(password)
-        self._submit_button.click()
+        self._click_and_load(self._submit_button)
         dashboard = PageFactory.create(AdminDashboardPage, self.page)
         try:
+            # ``domcontentloaded``: a slow image must not look like a refusal.
             self.page.wait_for_url(
-                f"**{dashboard.PATH}", timeout=self._ms(self._probe_timeout)
+                f"**{dashboard.PATH}", wait_until="domcontentloaded",
+                timeout=self._ms(self._probe_timeout),
             )
         except PlaywrightTimeoutError:
-            # Rejection path — but not ONLY that: a redirect slower than the
-            # probe budget ends up here too.  The bare ``pass`` that used to sit
-            # here recorded neither, so a slow 302 resurfaced much later as
-            # "admin login did not land on /admin" — an assertion that sends the
-            # reader after the credentials when the real story is an expired
-            # probe.  Say which budget expired, in the log.
+            # The new document is already here, so this is a refusal: the server
+            # rendered the form again, with a flash.  Hand the page back anyway;
+            # ``AuthWorkflow`` turns it into an error that quotes the flash.
             logger.debug(
-                "Admin sign-in did not land on %s within the %.3gs probe "
-                "timeout. Covers BOTH a rejected sign-in (server re-rendered %s "
-                "with a flash) and a redirect slower than the probe budget; "
-                "returning the AdminDashboardPage either way so the caller can "
-                "tell them apart via the flash / URL.",
-                dashboard.PATH,
-                self._probe_timeout,
-                self.PATH,
+                "Admin sign-in did not land on %s; the browser is on %s.",
+                dashboard.PATH, self.page.url,
             )
             return dashboard
         return dashboard.wait_until_loaded()
@@ -122,7 +114,7 @@ class AdminLoginPage(BasePage):
     def sign_in_expecting_failure(self, email: str, password: str) -> "AdminLoginPage":
         self._email_field.fill(email)
         self._password_field.fill(password)
-        self._submit_button.click()
+        self._click_and_load(self._submit_button)
         # Gate on the PAGE-UNIQUE submit button, not on the email field.
         # ``input[name=email]`` is the one locator this class documents as NOT
         # discriminating (see is_page_loaded): /login and /register carry it too.

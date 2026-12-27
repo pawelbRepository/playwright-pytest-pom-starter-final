@@ -59,7 +59,3 @@ class V2OrdersPage(OrdersPage):
     @property
     def _row_number_css(self) -> str:
         return "[data-testid='order-row-number']"
-
-    @property
-    def _row_total_css(self) -> str:
-        return "[data-testid='order-row-total']"

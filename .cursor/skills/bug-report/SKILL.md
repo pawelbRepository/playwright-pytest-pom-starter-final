@@ -68,9 +68,9 @@ it before drafting, from the evidence a ShopMock run already leaves behind:
 |---|---|---|
 | Action and read trail | `reports/run_<timestamp>_<env>/test.log` (flat layout: `reports/test_<timestamp>.log`; one file per worker under `-n`) | Every click, fill and read with the owning page-object class, the element name, the selector, and the value read (`-> '$49.98'`). A failed call adds `… FAILED after 5.0s: <first line of the error>`. |
 | Verdicts | the same `test.log` | `ASSERT OK <nodeid> (line N): <expression>  =>  <values>` for every passing assert, and `FAILED <nodeid> (call, attempt N):` with the traceback for the failure. |
-| Allure report | `allure serve reports/run_<timestamp>_<env>/allure` | The step tree, and per failed attempt a `FAIL_…` screenshot, `SOURCE_…` page HTML and `CONSOLE_…` browser log. |
+| Allure report | `allure serve reports/run_<timestamp>_<env>/allure` | The step tree, and per failed attempt a `FAIL_…` screenshot, `SOURCE_…` page HTML and `CONSOLE_…` browser log with the requests that failed. |
 | HTML report | `reports/run_<timestamp>_<env>/report.html` | The traceback and the captured log of each test, without installing Allure. |
-| Trace and video | `reports/run_<timestamp>_<env>/playwright/<test-dir>/` | `python -m playwright show-trace …/trace.zip` shows each action, the DOM snapshot at that moment, and the network. A retry overwrites the first attempt's trace; rerun with `--reruns=0` when you need it. |
+| Trace | `reports/run_<timestamp>_<env>/playwright/<test-dir>/` | `python -m playwright show-trace …/trace.zip` shows each action, the DOM snapshot at that moment, and the network. The retry's trace is in `<test-dir>-retry1/`. It can hold the password the test typed, so do not attach it to a ticket outside the team. A video exists only when the run was started with `--video=retain-on-failure`. |
 | The app, by hand | `http://localhost:5001` (v1), `http://localhost:5002` (v2) | The decisive check: follow the test's steps with the same seeded role on the same version. |
 
 Then work through these in order:
@@ -97,7 +97,7 @@ Then work through these in order:
    the test expected (its literal or the `test_data/` constant).
    - Page and read value differ → **page-object defect** (wrong element).
    - Read value and returned value differ → **page-object defect** (parsing,
-     arithmetic — the v2 review canary, pattern 1b).
+     arithmetic — pattern 1b).
    - Page and read value agree, the expectation differs → find the oracle. It
      agrees with the page → **stale expectation** in the test. It agrees with
      the test → **app defect**.
@@ -139,10 +139,9 @@ Automation - <page object or test> - <what is wrong>
 ```
 
 No Severity or Repro Steps for the product; the "Repro" is the test command.
-The two seeded canaries (README → "Seeded defects (teaching canaries)") are
-automation defects **planted on purpose**: never file them, and remove them
-only when the user asks. Pattern 1 in [patterns.md](patterns.md) writes both
-up.
+The two failures of `tests/demo_seeded_defects.py` (README → "Seeded defects
+(teaching canaries)") are automation defects **planted on purpose**: never file
+them. Pattern 1 in [patterns.md](patterns.md) writes both up.
 
 ## Bug, PO question, or clarification
 
@@ -184,8 +183,8 @@ rule the app states elsewhere" row below, not a bug.
 **A green test can hide an app defect.** A page object that quietly works
 around the application — clears a field the app pre-fills wrongly, dismisses
 a dialog that should not appear — keeps its tests green over a product
-defect, and its docstring usually says so (in Model Edge: "a clone inherits
-MODEL ID …, so this clears it"). Write the bug from the app's side, and say in
+defect, and its docstring usually says so (for example: "the form
+pre-fills the old code, so this clears it"). Write the bug from the app's side, and say in
 the reply, or in **Notes for the reporter**, that the suite cannot catch it
 while the workaround stays.
 
@@ -358,8 +357,8 @@ as a separate HTML file with inline styles.
   product page refusing the same value) is proof of scope: it belongs in the
   Description, or in the optional line after the steps.
 - When another known defect stands in the way, the step that gets past it
-  names that bug by description (in Model Edge: "choose the framework by
-  hand — see the bug about Model Framework not being pre-filled").
+  names that bug by description (for example: "choose the country by
+  hand — see the bug about Country not being pre-filled").
 - Name the destination, not the mouse path: "Open **Cart**.", "In the user
   menu, open **My orders**.", "Open **Admin → Orders**." For admin steps, sign
   in at `/admin/login`; customers use `/login`.

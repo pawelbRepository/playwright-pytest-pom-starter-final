@@ -48,22 +48,7 @@ class OrderConfirmationPage(BasePage):
 
     @property
     def _order_total(self) -> Locator:
-        # SEEDED DEFECT (broken_intentionally) — one of two teaching canaries.
-        # The v1 template renders `id="order-total"`; this selector matches
-        # nothing, so `get_total_value()` below dies inside Playwright with
-        # `Locator.inner_text: Timeout 5000ms exceeded` and a call log naming the
-        # selector.  That is the "the element is not there" failure mode.
-        #
-        # Its counterpart in pages/versions/v2/product_page.py::get_review_count
-        # fails the OTHER way — a plausible wrong number and a plain
-        # `assert 3 == 2`, with no timeout and no driver stack.  Together they
-        # cover the two shapes almost every UI failure takes.
-        #
-        # Deliberately v1-only: V2OrderConfirmationPage overrides this getter
-        # with the correct `[data-testid='order-total']`, so `--env=shopmock_v2`
-        # stays green — which is itself the point about version overrides.
-        # See README "Seeded defects (teaching canaries)".
-        return self.page.locator("#order-total_broken_intentionally")
+        return self.page.locator("#order-total")
 
     @property
     def _order_status(self) -> Locator:
@@ -117,7 +102,7 @@ class OrderConfirmationPage(BasePage):
     def click_back_to_shop(self) -> "CatalogPage":
         from pages.catalog_page import CatalogPage
 
-        self._back_to_shop_button.click()
+        self._click_and_load(self._back_to_shop_button)
         catalog = PageFactory.create(CatalogPage, self.page)
         self.page.wait_for_url(f"**{catalog.PATH}")
         return catalog.wait_until_loaded()
@@ -126,7 +111,7 @@ class OrderConfirmationPage(BasePage):
     def click_view_orders(self) -> "OrdersPage":
         from pages.orders_page import OrdersPage
 
-        self._view_orders_button.click()
+        self._click_and_load(self._view_orders_button)
         orders = PageFactory.create(OrdersPage, self.page)
         self.page.wait_for_url(f"**{orders.PATH}")
         return orders.wait_until_loaded()

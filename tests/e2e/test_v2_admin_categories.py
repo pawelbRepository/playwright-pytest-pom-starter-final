@@ -41,6 +41,7 @@ class TestV2AdminCategories:
 
         def delete_the_category() -> None:
             with allure.step("Cleanup: delete created category (idempotent)"):
+                categories.navigate_to_and_wait(v2_env.app_url)
                 if categories.has_category(slug):
                     categories.click_delete_for(slug)
         request.addfinalizer(delete_the_category)
@@ -65,6 +66,7 @@ class TestV2AdminCategories:
 
         def delete_the_category() -> None:
             with allure.step("Cleanup: delete edited category (idempotent)"):
+                categories.navigate_to_and_wait(v2_env.app_url)
                 if categories.has_category(slug):
                     categories.click_delete_for(slug)
         request.addfinalizer(delete_the_category)
@@ -98,6 +100,7 @@ class TestV2AdminCategories:
             # Should already be deleted — this catches a click_delete_for
             # that failed mid-way.
             with allure.step("Cleanup: ensure the test category is gone (idempotent)"):
+                categories.navigate_to_and_wait(v2_env.app_url)
                 if categories.has_category(slug):
                     categories.click_delete_for(slug)
         request.addfinalizer(delete_the_category)

@@ -1,4 +1,6 @@
 reports/
+# The default output folder of `allure generate`.
+/allure-report/
 # Files the SUT handed a test (FW_DOWNLOAD_DIR, one subfolder per environment):
 # run artefacts to inspect and delete, never repo content.
 downloads/
@@ -9,7 +11,15 @@ __pycache__/
 .pytest-tmp/
 *.pyc
 .env
+.env.*
+!.env.example
 auth.json
+/auth*.json
+.auth/
+*.pfx
+*.p12
+*.pem
+*.key
 
 # Local working snapshots of the repo. One of these (a *.plik archive) sat
 # untracked in the root carrying .env, auth.json AND config/environments.json —

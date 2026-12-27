@@ -1,6 +1,8 @@
 """End-to-end checkout flow — cart → /checkout → confirmation."""
 from __future__ import annotations
 
+from urllib.parse import urlparse
+
 import allure
 import pytest
 
@@ -10,10 +12,10 @@ from pages.checkout_page import CheckoutPage
 from pages.checkout_payment_page import CheckoutPaymentPage
 from pages.checkout_review_page import CheckoutReviewPage
 from pages.checkout_shipping_page import CheckoutShippingPage
-from test_data.checkout_data import EXPRESS_SHIPPING_COST, VALID_CARD
-from test_data.coupons import COUPON_WELCOME10, expected_discount
-from test_data.products import SKU_WIRELESS_MOUSE
-from tests.constants.messages import CheckoutMessages
+from test_data.checkout_data import DEFAULT_SHIPPING, EXPRESS_SHIPPING_COST, VALID_CARD
+from test_data.coupons import COUPON_PERCENT_OFF, COUPON_WELCOME10, expected_discount
+from test_data.products import PRODUCT_NAMES, SKU_MONITOR_27, SKU_WIRELESS_MOUSE
+from tests.constants.messages import CheckoutMessages, CouponMessages
 from tests.constants.order_status import STATUS_PAID
 from workflows.catalog_workflow import CatalogWorkflow
 from workflows.checkout_workflow import CheckoutWorkflow
@@ -53,7 +55,43 @@ class TestCheckout:
             assert confirmation.get_order_number().startswith(CheckoutMessages.ORDER_NUMBER_PREFIX)
             assert confirmation.get_status() == STATUS_PAID
             assert confirmation.get_total_value() == expected_total
-            assert VALID_CARD.last4 in confirmation.get_payment_summary()
+            assert confirmation.get_payment_summary() == f"Card ending in {VALID_CARD.last4}"
+
+    @allure.story("The placed order keeps every line, the address and the total of the cart")
+    @allure.severity(allure.severity_level.CRITICAL)
+    @pytest.mark.regression
+    def test_placed_order_matches_the_cart(self, page, customer_with_empty_cart):
+        """Two different products, so a total or an order built from the first
+        line only cannot pass; read back from My orders, not the confirmation."""
+        with allure.step("Cart: 2x Wireless Mouse and 1x 27\" Monitor"):
+            catalog = CatalogWorkflow(page)
+            cart = catalog.add_to_cart_and_view_cart(
+                customer_with_empty_cart, SKU_WIRELESS_MOUSE, quantity=2,
+            )
+            cart = catalog.add_to_cart_and_view_cart(cart.navbar.click_catalog(), SKU_MONITOR_27)
+            mouse = cart.get_row_subtotal_value(SKU_WIRELESS_MOUSE)
+            monitor = cart.get_row_subtotal_value(SKU_MONITOR_27)
+            assert cart.get_item_count() == 3
+            assert cart.get_total_value() == mouse + monitor
+
+        with allure.step("Place the order and open it from My orders"):
+            confirmation = CheckoutWorkflow(page).complete_checkout(cart)
+            number = confirmation.get_order_number()
+            order = confirmation.click_view_orders().click_view_for(number)
+
+        with allure.step("Same lines, address and total"):
+            assert order.get_order_number() == number
+            assert sorted((line.name, line.quantity, line.subtotal) for line in order.get_lines()) == sorted([
+                (PRODUCT_NAMES[SKU_WIRELESS_MOUSE], 2, mouse),
+                (PRODUCT_NAMES[SKU_MONITOR_27], 1, monitor),
+            ])
+            assert order.get_shipping_text().splitlines() == [
+                DEFAULT_SHIPPING.full_name,
+                DEFAULT_SHIPPING.address,
+                f"{DEFAULT_SHIPPING.zip_code} {DEFAULT_SHIPPING.city}",
+                DEFAULT_SHIPPING.country,
+            ]
+            assert order.get_total_value() == mouse + monitor
 
     @allure.story("Cart is emptied after a successful checkout")
     @allure.severity(allure.severity_level.NORMAL)
@@ -108,9 +146,10 @@ class TestCheckout:
             catalog.open(f"{env.app_url.rstrip('/')}{CheckoutPage.PATH}")
 
         with allure.step("Bounced back to the catalog, carrying the empty-cart warning"):
-            assert catalog.is_page_loaded(), (
+            assert urlparse(catalog.current_url).path == catalog.PATH, (
                 "an empty-cart checkout should redirect to the catalog"
             )
+            catalog.wait_until_loaded()  # ``open`` does not wait for the page to render
             # Presence first, text second — the same order every other
             # rejection-path test uses.  ``get_first_message_text`` reads
             # ``.first.inner_text()``, which auto-waits: on a half-regression
@@ -158,6 +197,19 @@ class TestCheckout:
             assert confirmation.is_page_loaded()
             assert confirmation.get_total_value() == subtotal + EXPRESS_SHIPPING_COST
 
+    @allure.story("Local pickup adds nothing to the order total")
+    @allure.severity(allure.severity_level.NORMAL)
+    @pytest.mark.regression
+    @pytest.mark.v2
+    @allure.tag("v2")
+    def test_local_pickup_is_free(self, page, v2_env, customer_with_empty_cart):
+        cart = CatalogWorkflow(page).add_to_cart_and_view_cart(
+            customer_with_empty_cart, SKU_WIRELESS_MOUSE,
+        )
+        subtotal = cart.get_total_value()
+        confirmation = CheckoutWorkflow(page).complete_checkout(cart, delivery_method="pickup")
+        assert confirmation.get_total_value() == subtotal
+
     @allure.testcase("SM-TC-005")
     @allure.story("A cart coupon lands on the placed order as a discount")
     @allure.severity(allure.severity_level.NORMAL)
@@ -188,6 +240,9 @@ class TestCheckout:
 
         with allure.step(f"Apply {COUPON_WELCOME10} and check out with express delivery"):
             cart = cart.apply_coupon(COUPON_WELCOME10)
+            assert cart.flash.get_success_text() == CouponMessages.APPLIED.format(
+                code=COUPON_WELCOME10, percent=COUPON_PERCENT_OFF[COUPON_WELCOME10],
+            )
             confirmation = CheckoutWorkflow(page).complete_checkout(
                 cart, delivery_method="express",
             )
@@ -202,6 +257,12 @@ class TestCheckout:
             assert COUPON_WELCOME10 in confirmation.get_coupon_text()
             assert confirmation.get_discount_value() == discount
             assert confirmation.get_total_value() == subtotal - discount + EXPRESS_SHIPPING_COST
+
+        with allure.step("The coupon is spent: the next cart starts without it"):
+            cart = CatalogWorkflow(page).add_to_cart_and_view_cart(
+                confirmation.navbar.click_catalog(), SKU_WIRELESS_MOUSE,
+            )
+            assert not cart.has_coupon_applied()
 
     @allure.story("A wizard step opened out of order bounces back to step 1")
     @allure.severity(allure.severity_level.NORMAL)
@@ -262,8 +323,8 @@ class TestCheckout:
 
         with allure.step(f"Bounced back to step 1 ({CheckoutShippingPage.PATH})"):
             shipping = PageFactory.create(CheckoutShippingPage, page)
-            assert shipping.is_page_loaded(), (
+            assert urlparse(shipping.current_url).path == CheckoutShippingPage.PATH, (
                 f"{step_path} opened without its prerequisite steps should "
-                f"redirect to {CheckoutShippingPage.PATH}; landed on "
-                f"{shipping.current_url!r} instead"
+                f"redirect to {CheckoutShippingPage.PATH}"
             )
+            shipping.wait_until_loaded()  # ``open`` does not wait for the form

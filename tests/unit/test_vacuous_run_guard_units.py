@@ -28,7 +28,7 @@ import allure
 import pytest
 
 from tests import conftest
-from tests.conftest import _is_vacuous_run
+from tests.conftest import _is_vacuous_run, _missing_passwords
 
 
 def _session(
@@ -62,6 +62,68 @@ def _session(
     if workerinput is not None:
         config.workerinput = workerinput
     return SimpleNamespace(testscollected=collected, config=config)
+
+
+@allure.epic("Framework")
+@allure.feature("A run that lost tests to a missing password")
+class TestLostToAMissingPassword:
+    """Something passed, but the tests of one account were skipped for want of its password."""
+
+    _NO_PASSWORD = "TEST_PASSWORD environment variable is not set. Export it…"
+    _NO_ADMIN = "TEST_ADMIN_PASSWORD environment variable is not set — required for admin tests."
+    _NO_MANAGER = "TEST_MANAGER_PASSWORD environment variable is not set"   # a role a project added
+
+    @pytest.mark.regression
+    @pytest.mark.parametrize(
+        ("reasons", "status", "workerinput", "lost"),
+        [
+            ([_NO_PASSWORD], 0, None, ["TEST_PASSWORD"]),
+            ([_NO_MANAGER, _NO_ADMIN], 0, None, ["TEST_ADMIN_PASSWORD", "TEST_MANAGER_PASSWORD"]),
+            (["v2-only test; current env app_version='1.0'"], 0, None, []),
+            ([], 0, None, []),
+            ([_NO_ADMIN], 1, None, []),   # a real failure wins
+            ([_NO_ADMIN], 0, {"workerid": "gw0"}, []),
+        ],
+        ids=["customer", "two roles", "other skip", "nothing skipped", "already failed", "xdist worker"],
+    )
+    def test_only_the_missing_password_counts(
+        self, monkeypatch, reasons, status, workerinput, lost,
+    ):
+        monkeypatch.setattr(conftest, "_skip_reasons", reasons)
+        assert _missing_passwords(_session(workerinput=workerinput), status) == lost
+
+    @pytest.mark.regression
+    def test_setup_only_loses_nothing(self, monkeypatch):
+        monkeypatch.setattr(conftest, "_skip_reasons", [self._NO_PASSWORD])
+        assert _missing_passwords(_session(setuponly=True), 0) == []
+
+    @pytest.mark.regression
+    def test_the_fixtures_of_the_framework_say_it_that_way(self, monkeypatch):
+        """The guard reads the text of the skip: a reworded one would end green."""
+        monkeypatch.setattr(conftest, "load_environment", lambda _env: {})
+        monkeypatch.delenv("TEST_PASSWORD", raising=False)
+        request = SimpleNamespace(config=SimpleNamespace(getoption=lambda _name: "any"))
+        with pytest.raises(pytest.skip.Exception) as customer:
+            conftest.env_config.__wrapped__(request)
+        with pytest.raises(pytest.skip.Exception) as admin:
+            conftest.require_admin_credentials.__wrapped__({"ADMIN_EMAIL": "a@example.com"})
+        monkeypatch.setattr(conftest, "_skip_reasons", [customer.value.msg, admin.value.msg])
+        assert _missing_passwords(_session(), 0) == ["TEST_ADMIN_PASSWORD", "TEST_PASSWORD"]
+
+    @pytest.mark.regression
+    def test_the_session_ends_with_exit_code_four(self, monkeypatch, caplog):
+        monkeypatch.setattr(conftest, "_executed_any", True)
+        monkeypatch.setattr(conftest, "_skip_reasons", [self._NO_ADMIN])
+        monkeypatch.setattr(conftest, "attach_allure_environment", lambda *_a: None)
+        session = _session()
+        session.exitstatus = 0
+        session.config.stash = pytest.Stash()
+        session.config.getoption = lambda *_a, **_k: None
+        with caplog.at_level(logging.ERROR):
+            conftest.pytest_sessionfinish(session, 0)
+        assert session.exitstatus == 4
+        assert "TEST_ADMIN_PASSWORD is not set" in caplog.text
+        assert '-m "not admin"' in caplog.text
 
 
 @allure.epic("Framework")

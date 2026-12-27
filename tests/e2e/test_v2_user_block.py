@@ -43,6 +43,7 @@ class TestV2UserBlock:
 
         def unblock_jane() -> None:
             with allure.step(f"Cleanup: unblock {CUSTOMER_JANE.email} to restore baseline"):
+                users.navigate_to_and_wait(v2_env.app_url)
                 if users.is_blocked(CUSTOMER_JANE.email):
                     users.toggle_block_for(CUSTOMER_JANE.email)
                 assert users.is_active(CUSTOMER_JANE.email)

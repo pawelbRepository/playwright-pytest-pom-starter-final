@@ -528,3 +528,37 @@ class TestNoVideoMarker:
             next(gen)
 
         assert prepared["video"] == ("off" if marked else "retain-on-failure")
+
+
+@allure.epic("Framework")
+@allure.feature("Persistent profile: the arguments of the context")
+class TestPersistentContextArguments:
+    @allure.story("The browser_context_args marker and --device work on a profile too")
+    @pytest.mark.regression
+    def test_the_marker_applies_and_a_device_is_accepted(self, tmp_path, monkeypatch):
+        launched = {}
+        monkeypatch.setattr(conftest, "_prepare_persistent_context", lambda *_a: ([], []))
+        marker = pytest.mark.browser_context_args(locale="de-DE", storage_state="auth.json").mark
+        gen = conftest.context.__wrapped__(
+            new_context=lambda: None,
+            browser_type=SimpleNamespace(
+                launch_persistent_context=lambda *_a, **k: launched.update(k) or _FakeContext()
+            ),
+            browser_type_launch_args={"headless": True},
+            browser_context_args={"locale": "pl-PL", "is_mobile": True, "default_browser_type": "webkit"},
+            settings=SimpleNamespace(
+                profile_dir=lambda root, worker="": tmp_path / "prof", browser=SimpleNamespace(),
+            ),
+            _artifacts_recorder=_FakeRecorder(),
+            output_path=str(tmp_path / "out"),
+            request=SimpleNamespace(
+                config=SimpleNamespace(getoption=lambda *_a, **_k: "off"),
+                node=SimpleNamespace(
+                    get_closest_marker=lambda name: marker if name == "browser_context_args" else None,
+                ),
+            ),
+        )
+        next(gen)
+        gen.close()
+        # Not accepted by launch_persistent_context: storage_state, default_browser_type.
+        assert launched == {"headless": True, "locale": "de-DE", "is_mobile": True}

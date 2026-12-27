@@ -1,5 +1,10 @@
 # Prompt: Playwright Python POM Framework — Unified Breadth + Depth Code Review (native "variant A")
 
+> **Superseded by [`framework_review_prompt.md`](framework_review_prompt.md).**
+> This prompt describes the framework before 2026-12-26.  Do not follow its
+> advice on `window.confirm` or on `.click()` + `wait_for_url`: both were
+> replaced, see decisions 4 and 12 in `INTENTIONAL_DECISIONS.shared.md`.
+
 > **What this is.**  ONE turnkey prompt an LLM/reviewer runs against this
 > repository.  It runs both a **breadth** review (file-by-file +
 > consistency sweep + grep cross-cuts) AND a **depth** review

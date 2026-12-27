@@ -82,7 +82,7 @@ class CheckoutReviewPage(BasePage):
         """Submit review → sync on the confirmation page before returning."""
         from pages.order_confirmation_page import OrderConfirmationPage
 
-        self._place_order_button.click()
+        self._click_and_load(self._place_order_button)
         confirmation = PageFactory.create(OrderConfirmationPage, self.page)
         # OrderConfirmationPage has no static PATH (order id in URL); sync on
         # its title via web-first expect instead of wait_for_url.

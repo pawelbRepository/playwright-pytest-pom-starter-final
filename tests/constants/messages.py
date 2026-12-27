@@ -49,6 +49,7 @@ class CouponMessages:
 
     NOT_FOUND = "does not exist"          # invalid code, e.g. "NOPE"
     INACTIVE = "no longer valid"          # disabled / EXPIRED coupon
+    APPLIED = "Coupon '{code}' applied — {percent}% off."
 
 
 class CheckoutMessages:

@@ -38,11 +38,15 @@ takes or returns a `Locator`.
   keeps the "actions only" report honest; `tests/unit/test_reader_steps_units.py`
   holds every `get_*` in `pages/` to it.
 - **`is_visible()` is a snapshot.** Use it only where a wait has already
-  guaranteed THAT element rendered (`is_page_loaded()` behind
+  guaranteed the answer (`is_page_loaded()` and `is_empty()` behind
   `wait_until_loaded()`). A reader answering "which of these are shown" must
   wait — once for the container or first row, then read the column in one
   call (`OrdersPage.get_visible_order_numbers`), or per element on the probe
   tier when absence is a legal answer.
+- **`is_*` / `has_*` are snapshots too**, right only once the data is there: on a
+  page that shows data `wait_until_loaded()` waits for the title and then for the
+  first row or the empty state. Copy the page template in `CONTRIBUTING.md` §1; for
+  a single-page application read §12 as well (save, delete, filter, sign-in).
 
 ## Navigation and readiness
 
@@ -56,17 +60,24 @@ implements `wait_until_loaded()` when something navigates to it.
   `is_page_loaded()` returns `True`, so a missing override of that one is
   silent — always write the anchor. `BasePage.__init_subclass__` warns for a
   `PATH` page missing either; `__skip_*_check__` opts out, deliberately only.
+- **A click that follows a link or submits a form is
+  `self._click_and_load(locator)`**, also when it returns to the same URL: it
+  waits for the new document in the navigation tier. A click that only changes
+  the current page (menu, radio button, `fetch`) stays `locator.click()` plus an
+  `expect` on what changes.
 - **A method that lands on another page returns through its wait**:
   `self.page.wait_for_url(f"**{NextPage.PATH}")` then
   `return next_page.wait_until_loaded()`, or the second line alone for a
-  PATH-less page. Never sync on another page object's private element.
+  PATH-less page and for an address with parameters. Never sync on another page
+  object's private element.
   `tests/test_readiness_contract.py` enforces both.
 - Navigate through the navbars (`catalog.navbar.open_orders()`,
   `navbar.click_cart()`); the v2 extras live on the v2 navbar overrides.
 
 ## Timeouts
 
-Name a tier: omit `timeout=` to inherit the default, or pass
+Name a tier: omit `timeout=` to inherit the default (5 s, also for `wait_for`,
+`expect_popup` and `expect_response`), or pass
 `self._ms(self._probe_timeout)` / `self._ms(self._timeout)` /
 `self._ms(self._page_load_timeout)`. There are no other `BasePage` tiers;
 `expect(...)` runs on `FW_ASSERTION_TIMEOUT`, which conftest applies.

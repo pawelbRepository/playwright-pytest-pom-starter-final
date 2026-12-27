@@ -1,7 +1,7 @@
 """Am I already signed in? — a probe for the SSO / profile / storage_state knobs.
 
-The e2e suite cannot answer this question: every test signs in explicitly, so it
-passes whether or not a session was carried in.  This script does the opposite —
+The e2e suite cannot answer this question: a test without a session signs in
+through the form, so it passes whether or not one was carried in.  This script does the opposite —
 it opens the catalog and *only reports* who the browser thinks you are, using the
 framework's own configuration and page objects (so what it proves is what the
 tests would get, not a hand-rolled approximation).
@@ -28,14 +28,17 @@ Exit codes, for a script that wraps this probe:
     2   the SUT answered 4xx/5xx; the verdict describes an error page, not you
     3   the catalog did not load at all (nothing listening, wrong port, a
         timeout, a TLS / certificate failure — the printed line says which)
+    4   the probe failed, usually because the browser does not start with these
+        settings (a wrong certificate passphrase, a missing session file, an
+        unknown channel) — the printed line says why
 
 One edge worth knowing before you branch on these: argparse also exits 2 on a
 usage error, so a mistyped flag looks like an HTTP error by code alone; the
 printed line tells them apart.
 
 Configuration is read exactly as the tests read it — the repo-root ``.env`` plus
-the ``FW_*`` typo sweep — so a mistyped ``FW_`` variable aborts this script with
-a ``RuntimeError`` naming it, even on ``--help``, rather than letting the probe
+the ``FW_*`` typo sweep — so a mistyped ``FW_`` variable ends this script with
+code 4 and its name, even on ``--help``, rather than letting the probe
 run on defaults and report a misleading verdict.
 """
 from __future__ import annotations
@@ -43,6 +46,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from contextlib import suppress
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -58,6 +62,7 @@ from infrastructure.browser_manager import (
 )
 from pages.catalog_page import CatalogPage
 from pages.components.customer_navbar import CustomerNavbar
+from utils.secret import hide_secrets
 import pages.versions  # imported for the side effect: registers the v1/v2 page overrides
 
 _REPO_ROOT = Path(__file__).resolve().parent
@@ -74,11 +79,12 @@ _REPO_ROOT = Path(__file__).resolve().parent
 # launched the persistent profile and was signed in.  A probe whose whole claim
 # is "what it proves is what the tests would get" cannot read a narrower
 # configuration than the tests.
-load_dotenv(_REPO_ROOT / ".env")
-assert_known_env_vars()
+load_dotenv(_REPO_ROOT / ".env", encoding="utf-8-sig")  # tolerates a BOM
 
 
 def main() -> int:
+    assert_known_env_vars()
+    get_settings()  # a wrong FW_* value ends the script here, whatever environments.json holds
     # A redirected stdout on Windows is in the console code page (cp1250,
     # cp1252), which has no box-drawing characters: the verdict banner would
     # raise UnicodeEncodeError and turn every exit code into 1 for a wrapper.
@@ -247,9 +253,12 @@ def main() -> int:
             response.status if response is not None and response.status >= 400 else None
         )
         if http_error is not None:
-            print(f"  HTTP {http_error} for {page.url} — that is an error page, not "
+            print(f"  HTTP {http_error} for {hide_secrets(page.url)} — that is an error page, not "
                   f"the catalog; the verdict below describes IT, not your session.")
 
+        # A single-page application asks the server who you are after the page has loaded.
+        with suppress(PlaywrightError):     # one that never stops asking gives a timeout here
+            page.wait_for_load_state("networkidle", timeout=5_000)
         navbar = PageFactory.create(CustomerNavbar, page)
         signed_in = navbar.is_signed_in()
         print("  ── verdict ─────────────────────────────")
@@ -262,7 +271,8 @@ def main() -> int:
         if args.pause:
             input("\n  Sign in in the browser window, then press Enter to save + exit… ")
             if not profile_dir:
-                out = cfg.storage_state or "auth.json"
+                out = cfg.storage_state_file(_REPO_ROOT)
+                out.parent.mkdir(parents=True, exist_ok=True)
                 context.storage_state(path=out)
                 print(f"  session exported to {out}")
 
@@ -285,4 +295,9 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        code = main()
+    except Exception as exc:  # a traceback would exit 1, which means "anonymous"
+        print(f"  FAILED — {type(exc).__name__}: {exc}")
+        code = 4
+    sys.exit(code)

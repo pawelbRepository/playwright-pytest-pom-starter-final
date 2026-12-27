@@ -74,6 +74,10 @@ class CustomerNavbar(BasePage):
     def _logout_button(self) -> Locator:
         return self.page.locator("#logout-button")
 
+    @property
+    def _csrf_token(self) -> Locator:
+        return self.page.locator("#user-menu input[name='csrf_token']")
+
     # ── State ────────────────────────────────────────────────
     def is_signed_in(self) -> bool:
         """True if the user-menu toggle is shown (logged-in state).
@@ -115,6 +119,22 @@ class CustomerNavbar(BasePage):
         return int(self._cart_badge.inner_text().strip())
 
     # ── Navigation ───────────────────────────────────────────
+    @allure.step("Send a request as the current user")
+    def request_status(self, method: str, url: str, form: dict[str, str] | None = None) -> int:
+        """Send a request the screen offers no button for; return its HTTP status.
+
+        For permission checks: same cookies as the page, redirects not followed.
+        A POST carries the CSRF token of the page's own sign-out form - without
+        it the server answers 400 before it looks at permissions.
+        """
+        if method != "GET":
+            form = {"csrf_token": self._csrf_token.input_value(), **(form or {})}
+        response = self.page.context.request.fetch(url, method=method, form=form, max_redirects=0)
+        try:
+            return response.status
+        finally:
+            response.dispose()
+
     @allure.step("Open user menu (internal step)")
     def _open_user_menu(self) -> None:
         """Open the dropdown and wait for its items to be actionable.
@@ -130,7 +150,7 @@ class CustomerNavbar(BasePage):
         from pages.login_page import LoginPage
 
         self._open_user_menu()
-        self._logout_button.click()
+        self._click_and_load(self._logout_button)
         login = PageFactory.create(LoginPage, self.page)
         self.page.wait_for_url(f"**{login.PATH}")
         return login.wait_until_loaded()
@@ -139,7 +159,7 @@ class CustomerNavbar(BasePage):
     def click_cart(self) -> "CartPage":
         from pages.cart_page import CartPage
 
-        self._cart_link.click()
+        self._click_and_load(self._cart_link)
         cart = PageFactory.create(CartPage, self.page)
         self.page.wait_for_url(f"**{cart.PATH}")
         return cart.wait_until_loaded()
@@ -148,7 +168,7 @@ class CustomerNavbar(BasePage):
     def click_catalog(self) -> "CatalogPage":
         from pages.catalog_page import CatalogPage
 
-        self._catalog_link.click()
+        self._click_and_load(self._catalog_link)
         catalog = PageFactory.create(CatalogPage, self.page)
         self.page.wait_for_url(f"**{catalog.PATH}")
         return catalog.wait_until_loaded()
@@ -157,7 +177,7 @@ class CustomerNavbar(BasePage):
     def click_brand(self) -> "CatalogPage":
         from pages.catalog_page import CatalogPage
 
-        self._brand_link.click()
+        self._click_and_load(self._brand_link)
         catalog = PageFactory.create(CatalogPage, self.page)
         self.page.wait_for_url(f"**{catalog.PATH}")
         return catalog.wait_until_loaded()
@@ -167,7 +187,7 @@ class CustomerNavbar(BasePage):
         from pages.profile_page import ProfilePage
 
         self._open_user_menu()
-        self._menu_profile.click()
+        self._click_and_load(self._menu_profile)
         profile = PageFactory.create(ProfilePage, self.page)
         self.page.wait_for_url(f"**{profile.PATH}")
         return profile.wait_until_loaded()
@@ -177,7 +197,7 @@ class CustomerNavbar(BasePage):
         from pages.orders_page import OrdersPage
 
         self._open_user_menu()
-        self._menu_orders.click()
+        self._click_and_load(self._menu_orders)
         orders = PageFactory.create(OrdersPage, self.page)
         self.page.wait_for_url(f"**{orders.PATH}")
         return orders.wait_until_loaded()

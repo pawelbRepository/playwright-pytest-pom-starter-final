@@ -25,6 +25,14 @@ class AppVersion(StrEnum):
     V2 = "2.0"
 
 
+# Versions a test with this marker runs on; on any other it is deselected.
+# Register the marker in pytest.ini too.  Empty for an application with one version.
+VERSION_MARKERS: dict[str, frozenset[AppVersion]] = {
+    "v1_only": frozenset({AppVersion.V1}),
+    "v2": frozenset({AppVersion.V2}),
+}
+
+
 class Browser(StrEnum):
     """Supported Playwright browser engines.
 

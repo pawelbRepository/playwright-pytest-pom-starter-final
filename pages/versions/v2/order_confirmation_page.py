@@ -80,4 +80,4 @@ class V2OrderConfirmationPage(OrderConfirmationPage):
         Shares ``V2CartPage.get_discount_value``'s sign convention: the value is
         the MAGNITUDE, positive, even though the cell reads ``-$5.00``.
         """
-        return parse_money(self.get_coupon_text())
+        return -parse_money(self.get_coupon_text())

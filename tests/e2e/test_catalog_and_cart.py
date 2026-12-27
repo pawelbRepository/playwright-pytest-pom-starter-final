@@ -66,6 +66,11 @@ class TestCatalogAndCart:
             assert cart.get_item_count() == 2
             assert cart.get_total_value() == unit_price * 2
 
+        with allure.step("Adding the same product again adds to the row"):
+            product = cart.navbar.click_catalog().open_product_by_sku(SKU_WIRELESS_MOUSE)
+            product.click_add_to_cart()
+            assert product.navbar.click_cart().get_row_quantity(SKU_WIRELESS_MOUSE) == 3
+
     @allure.story("Updating cart quantity recomputes totals; quantity 0 removes the line")
     @allure.severity(allure.severity_level.NORMAL)
     @pytest.mark.regression
@@ -99,20 +104,27 @@ class TestCatalogAndCart:
             )
             assert cart.is_empty(), "removing the only line should empty the cart"
 
-    @allure.story("Removing the only cart item leaves an empty cart")
+    @allure.story("Removing a cart item keeps the others; removing the last empties the cart")
     @allure.severity(allure.severity_level.NORMAL)
     @pytest.mark.regression
     @pytest.mark.destructive
     def test_can_remove_cart_item(self, customer_with_empty_cart):
         catalog = customer_with_empty_cart
 
-        with allure.step("Add one product and verify cart not empty"):
-            product = catalog.open_product_by_sku(SKU_WIRELESS_MOUSE)
-            product.click_add_to_cart()
-            cart = product.navbar.click_cart()
-            assert not cart.is_empty()
+        with allure.step("Add two products"):
+            for sku in (SKU_WIRELESS_MOUSE, SKU_COFFEE_MUG):
+                product = catalog.open_product_by_sku(sku)
+                product.click_add_to_cart()
+                catalog = product.navbar.click_catalog()
+            cart = catalog.navbar.click_cart()
+            assert cart.has_row_for_sku(SKU_WIRELESS_MOUSE)
 
-        with allure.step("Remove the row and verify cart is empty"):
+        with allure.step("Remove one: the other stays"):
+            cart.remove_item(SKU_COFFEE_MUG)
+            assert not cart.has_row_for_sku(SKU_COFFEE_MUG)
+            assert cart.get_row_quantity(SKU_WIRELESS_MOUSE) == 1
+
+        with allure.step("Remove the last row and verify cart is empty"):
             cart.remove_item(SKU_WIRELESS_MOUSE)
             assert cart.is_empty()
             assert not cart.has_row_for_sku(SKU_WIRELESS_MOUSE)
