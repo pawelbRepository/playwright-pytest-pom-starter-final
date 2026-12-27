@@ -74,5 +74,5 @@ class CheckoutPaymentPage(BasePage):
 
         self._click_and_load(self._submit_button)
         review = PageFactory.create(CheckoutReviewPage, self.page)
-        self.page.wait_for_url(f"**{review.PATH}")
+        self.page.wait_for_url(f"**{review.PATH}", wait_until="domcontentloaded")
         return review.wait_until_loaded()

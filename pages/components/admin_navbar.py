@@ -103,7 +103,7 @@ class AdminNavbar(BasePage):
         self._open_user_menu()
         self._click_and_load(self._logout_button)
         login = PageFactory.create(AdminLoginPage, self.page)
-        self.page.wait_for_url(f"**{login.PATH}")
+        self.page.wait_for_url(f"**{login.PATH}", wait_until="domcontentloaded")
         return login.wait_until_loaded()
 
     @allure.step("Open admin Products list")
@@ -112,7 +112,7 @@ class AdminNavbar(BasePage):
 
         self._click_and_load(self._products_link)
         products = PageFactory.create(AdminProductsPage, self.page)
-        self.page.wait_for_url(f"**{products.PATH}")
+        self.page.wait_for_url(f"**{products.PATH}", wait_until="domcontentloaded")
         return products.wait_until_loaded()
 
     @allure.step("Open admin Orders list")
@@ -121,7 +121,7 @@ class AdminNavbar(BasePage):
 
         self._click_and_load(self._orders_link)
         orders = PageFactory.create(AdminOrdersPage, self.page)
-        self.page.wait_for_url(f"**{orders.PATH}")
+        self.page.wait_for_url(f"**{orders.PATH}", wait_until="domcontentloaded")
         return orders.wait_until_loaded()
 
     @allure.step("Open admin Users list")
@@ -130,7 +130,7 @@ class AdminNavbar(BasePage):
 
         self._click_and_load(self._users_link)
         users = PageFactory.create(AdminUsersPage, self.page)
-        self.page.wait_for_url(f"**{users.PATH}")
+        self.page.wait_for_url(f"**{users.PATH}", wait_until="domcontentloaded")
         return users.wait_until_loaded()
 
     @allure.step("Open admin Dashboard")
@@ -139,7 +139,7 @@ class AdminNavbar(BasePage):
 
         self._click_and_load(self._dashboard_link)
         dashboard = PageFactory.create(AdminDashboardPage, self.page)
-        self.page.wait_for_url(f"**{dashboard.PATH}")
+        self.page.wait_for_url(f"**{dashboard.PATH}", wait_until="domcontentloaded")
         return dashboard.wait_until_loaded()
 
     # NOTE: ``open_categories`` is intentionally NOT defined here.

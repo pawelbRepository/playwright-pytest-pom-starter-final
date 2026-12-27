@@ -13,7 +13,7 @@ alongside Playwright-native traces and screenshots on failure.
 |---|---|
 | **SUT** | ShopMock — Flask app, two versions side-by-side (v1: semantic IDs, single-page checkout, flat catalog; v2: `data-testid`, four-step checkout, categories, coupons, reviews, wishlist, user block, status transitions) |
 | **Language** | Python 3.11+ (tested up to 3.15) |
-| **Browser engine** | Chromium (default) / Firefox / WebKit — Playwright 1.62+.  The Chromium engine launches the **real Chrome** channel by default (`FW_BROWSER_CHANNEL=chrome`); set it to `chromium` for the bundled build |
+| **Browser engine** | Chromium (default) / Firefox / WebKit — Playwright 1.62.x.  The Chromium engine launches the **real Chrome** channel by default (`FW_BROWSER_CHANNEL=chrome`); set it to `chromium` for the bundled build |
 | **Test runner** | pytest 9.0 + `pytest-playwright`, `pytest-rerunfailures`, `pytest-xdist`, `pytest-repeat`, `pytest-html`, `allure-pytest` |
 | **Reporting** | Allure (timestamped per-run dir), pytest-html standalone, native Playwright trace + screenshot on failure (video on request) |
 | **Author / licence** | Paweł Baran — MIT, see [LICENSE](LICENSE) |
@@ -454,7 +454,9 @@ from this framework's `conftest.py`.  Everything else (`--browser`,
   no entry of its own.  `PYTEST_BASE_URL` does the same, exported (not in `.env`).
   A `base_url` line in pytest.ini does not change that address: leave it out.
 * `--device="iPhone 13"` sets the user agent, touch, pixel ratio and screen size
-  of the phone; `FW_WINDOW_*` then sets only the size of a video.
+  of the phone; `FW_WINDOW_*` then sets only the size of a video.  The ShopMock tests fail
+  with a phone: its menu is behind the hamburger button there, and the page objects do not
+  open it.
 * One `--browser` per run: the launch settings follow the first one.
 
 ---
@@ -1061,6 +1063,7 @@ navigation, re-capture before debugging anything else.
 | CI / container / headless, exportable key available | **B** — client certificate |
 | CI without any certificate, or parallel workers | **C** — captured `storage_state` |
 | A login form (like ShopMock) | none — the workflow layer signs in |
+| A login window of the browser itself (Basic authentication) | none — `args["http_credentials"] = {"username": …, "password": …}` in `build_context_args` (`infrastructure/browser_manager.py`), the password from an environment variable. Not `https://user:password@host` as `APP_URL`: Chromium then refuses every relative `fetch()` of the page |
 
 > **A native certificate-picker dialog is not clickable by automation.**  If the
 > browser shows one, the fix is a browser policy, not test code: on Windows,
@@ -1321,7 +1324,7 @@ class ProfilePage(BasePage):
   test double); `tests/test_readiness_contract.py` has no such opt-out for
   the pages in `pages/`.
 * An action that navigates to a page returns it as
-  `next.wait_until_loaded()` — after `wait_for_url(f"**{next.PATH}")` for a
+  `next.wait_until_loaded()` — after `wait_for_url(f"**{next.PATH}", wait_until="domcontentloaded")` for a
   `PATH` page (skip that line when the address carries parameters), directly
   for a PATH-less one (a detail page whose URL carries an id) — never as a bare `next`, and never by waiting on `next`'s private
   elements itself.  A PATH-less page therefore implements

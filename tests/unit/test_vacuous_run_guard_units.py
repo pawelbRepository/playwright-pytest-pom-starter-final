@@ -124,6 +124,26 @@ class TestLostToAMissingPassword:
         assert session.exitstatus == 4
         assert "TEST_ADMIN_PASSWORD is not set" in caplog.text
         assert '-m "not admin"' in caplog.text
+        assert session.config.stash[conftest._exit_reason_key] in caplog.text
+
+    @pytest.mark.regression
+    @pytest.mark.parametrize(
+        ("plugin", "log_cli", "said"),
+        [(True, True, []), (True, False, ["why"]), (False, None, ["why"])],
+        ids=["live log", "log_cli=false", "-p no:logging"],
+    )
+    def test_the_console_says_why_without_the_live_log(self, plugin, log_cli, said):
+        def getini(name):
+            assert plugin, f"without its plugin pytest does not know {name}"
+            return log_cli
+
+        config = SimpleNamespace(
+            stash={conftest._exit_reason_key: "why"}, getini=getini,
+            pluginmanager=SimpleNamespace(has_plugin=lambda _name: plugin),
+        )
+        lines = []
+        conftest.pytest_terminal_summary(SimpleNamespace(write_line=lambda text, **_: lines.append(text)), config)
+        assert lines == said
 
 
 @allure.epic("Framework")

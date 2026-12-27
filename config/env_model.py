@@ -13,7 +13,7 @@ import re
 from dataclasses import dataclass, fields
 from urllib.parse import urlparse
 
-from utils.secret import Secret
+from utils.secret import Secret, hide_secrets
 
 
 # Practical email validator — not RFC 5321 perfect, but rejects the
@@ -113,14 +113,14 @@ class Environment:
         parsed = urlparse(data["APP_URL"])
         if parsed.scheme not in ("http", "https") or not parsed.netloc:
             raise ValueError(
-                f"APP_URL must be a valid http(s) URL with host — got: {data['APP_URL']!r}"
+                f"APP_URL must be a valid http(s) URL with host — got: {hide_secrets(data['APP_URL'])!r}"
             )
         # Every PATH is appended to it: https://host/?token=x or https://host/# would
         # open the start page for each of them.
         if "?" in data["APP_URL"] or "#" in data["APP_URL"]:
             raise ValueError(
                 "APP_URL must end before any ? or # (a route like /#/tasks goes into "
-                f"PATH) — got: {data['APP_URL']!r}"
+                f"PATH) — got: {hide_secrets(data['APP_URL'])!r}"
             )
 
         # A login may be a plain name (``jkowalski``); with an ``@`` it is an address,

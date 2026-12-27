@@ -274,7 +274,8 @@ class TestWaitUntilLoaded:
         page.url = "http://sut/sso/callback"
         page.goto.return_value.status = 200
 
-        def settle(predicate, timeout):
+        def settle(predicate, timeout, wait_until):
+            assert wait_until == "commit"   # a slow image or script is no wrong landing
             page.url = "http://sut/catalog"
 
         page.wait_for_url.side_effect = settle

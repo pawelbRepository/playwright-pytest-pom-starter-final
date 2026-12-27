@@ -104,7 +104,7 @@ class OrderConfirmationPage(BasePage):
 
         self._click_and_load(self._back_to_shop_button)
         catalog = PageFactory.create(CatalogPage, self.page)
-        self.page.wait_for_url(f"**{catalog.PATH}")
+        self.page.wait_for_url(f"**{catalog.PATH}", wait_until="domcontentloaded")
         return catalog.wait_until_loaded()
 
     @allure.step("Click View my orders")
@@ -113,5 +113,5 @@ class OrderConfirmationPage(BasePage):
 
         self._click_and_load(self._view_orders_button)
         orders = PageFactory.create(OrdersPage, self.page)
-        self.page.wait_for_url(f"**{orders.PATH}")
+        self.page.wait_for_url(f"**{orders.PATH}", wait_until="domcontentloaded")
         return orders.wait_until_loaded()

@@ -32,7 +32,9 @@ page-object method that is defined nowhere.
 signature cell, which only the post-edit hook checks; the hook also reports
 the guard's breaches as you type, except a forbidden import. It also refuses an
 action or a read called on `page` with a selector (`page.click("#x")`) in any
-layer: declare a named getter and act on that.
+layer: declare a named getter and act on that. Pages, workflows and e2e tests
+never read a private attribute of another object (`cart._rows`): add a public
+method there.
 
 **A public page-object method takes domain values (a SKU, a product name, a
 status) and returns values** — `list[str]`, `bool`, `Decimal`, another page

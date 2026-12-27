@@ -83,8 +83,8 @@ class AdminUsersPage(BasePage):
         and quietly returns ``[]``.  This table has no empty-state branch to race:
         the admin user list always carries the seeded accounts, so there is no
         second marker to disambiguate against.  Its only caller also arrives via
-        ``AdminNavbar.open_users``, whose ``wait_for_url`` defaults to
-        ``wait_until="load"``, and asserts ``is_page_loaded()`` before reading.
+        ``AdminNavbar.open_users``, whose ``_click_and_load`` waits for the complete
+        document, and asserts ``is_page_loaded()`` before reading.
 
         Adding ``expect(self._row_any.first).to_be_visible()`` for symmetry would
         hard-code "an admin user list is never empty" — true of this SUT, and a

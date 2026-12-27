@@ -83,5 +83,5 @@ class CheckoutDeliveryPage(BasePage):
 
         self._click_and_load(self._submit_button)
         payment = PageFactory.create(CheckoutPaymentPage, self.page)
-        self.page.wait_for_url(f"**{payment.PATH}")
+        self.page.wait_for_url(f"**{payment.PATH}", wait_until="domcontentloaded")
         return payment.wait_until_loaded()

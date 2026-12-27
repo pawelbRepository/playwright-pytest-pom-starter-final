@@ -154,5 +154,5 @@ class V2CartPage(CartPage):
 
         self._click_and_load(self._checkout_button)
         shipping = PageFactory.create(CheckoutShippingPage, self.page)
-        self.page.wait_for_url(f"**{shipping.PATH}")
+        self.page.wait_for_url(f"**{shipping.PATH}", wait_until="domcontentloaded")
         return shipping.wait_until_loaded()

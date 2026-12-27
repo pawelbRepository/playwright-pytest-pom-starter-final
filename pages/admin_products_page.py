@@ -1,9 +1,8 @@
 """Admin product list — ``/admin/products``.
 
 Per-row actions look products up by ``data-sku`` on the <tr> (v1 has
-it; cart pages don't).  Delete triggers a JavaScript ``confirm()``
-dialog — we pre-empt it with an inline script override before
-clicking so the test never sees the modal.
+it; cart pages don't).  Delete asks through a JavaScript ``confirm()``:
+``click_delete_for`` accepts it and fails when the question does not appear.
 """
 from __future__ import annotations
 

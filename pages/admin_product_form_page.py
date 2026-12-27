@@ -140,7 +140,7 @@ class AdminProductFormPage(BasePage):
 
         self._click_and_load(self._save_button)
         products = PageFactory.create(AdminProductsPage, self.page)
-        self.page.wait_for_url(f"**{products.PATH}")
+        self.page.wait_for_url(f"**{products.PATH}", wait_until="domcontentloaded")
         return products.wait_until_loaded()
 
     @allure.step("Click Save (expecting failure)")
@@ -164,5 +164,5 @@ class AdminProductFormPage(BasePage):
 
         self._click_and_load(self._cancel_button)
         products = PageFactory.create(AdminProductsPage, self.page)
-        self.page.wait_for_url(f"**{products.PATH}")
+        self.page.wait_for_url(f"**{products.PATH}", wait_until="domcontentloaded")
         return products.wait_until_loaded()

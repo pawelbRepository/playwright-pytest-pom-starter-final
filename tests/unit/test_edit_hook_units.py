@@ -54,7 +54,9 @@ from decimal import Decimal
 class Helper:
     def pick(self, page): return page
 class TestOrdinary:
-    def test_values(self, page, context, env, cart, tmp_path):
+    def test_values(self, page, context, env, cart, tmp_path, monkeypatch, caplog):
+        monkeypatch.setenv("TZ", "UTC")
+        caplog.set_level("INFO")
         page.route("**/api/*", lambda route: route.abort())
         with page.expect_response("**/api/orders") as info:
             page.go_back()

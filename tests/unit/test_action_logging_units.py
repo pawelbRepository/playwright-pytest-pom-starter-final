@@ -113,6 +113,14 @@ class TestMasking:
     def test_mask_masks_sensitive_selectors(self, selector):
         assert al._mask(selector, "hunter2") == "*******"   # len('hunter2') == 7
 
+    @allure.story("Short words count only where a word starts or ends")
+    @pytest.mark.regression
+    def test_short_words_are_looked_for_as_words(self):
+        secret = ["#otp", "otpInput", "loginOtpCode", "smsotp", "totp", "otp_code", "ssn", "customerSsnField", "userPin", "pinCode",
+                  "PINCode", "userPINInput", "loginotpcode", "customerssnfield"]
+        ordinary = ["businessName", "className", "addressNumber", "hotPrice", "robotProfile", "footprint", "shippingMethod", "#pinned"]
+        assert [name for name in secret + ordinary if al._is_sensitive(name)] == secret
+
     @allure.story("_mask passes a non-sensitive value straight through")
     @pytest.mark.regression
     def test_mask_passes_through_non_sensitive(self):
@@ -814,11 +822,13 @@ class TestOutcomeLogging:
         loc._sync = lambda result: result  # what a real Locator runs the call through
         setattr(loc._impl_obj, method, refuse)
 
-        with pytest.raises(RuntimeError) as failure:
-            getattr(al.Locator, method)(loc, value)
+        by_name = {"value" if method == "fill" else "text": value}
+        for args, kwargs in (((value,), {}), ((), by_name)):
+            with pytest.raises(RuntimeError) as failure:
+                getattr(al.Locator, method)(loc, *args, **kwargs)
 
-        assert (raw not in str(failure.value)) is hidden
-        assert (f'{method}("****")' in str(failure.value)) is hidden
+            assert (raw not in str(failure.value)) is hidden
+            assert (f'{method}("****")' in str(failure.value)) is hidden
 
     @allure.story("A failed expect does not print the secret that is still in a field")
     @pytest.mark.regression
@@ -913,30 +923,42 @@ class TestOutcomeLogging:
     def test_failed_request_hides_the_session(self):
         text = al._clean(
             "APIRequestContext.fetch: connect ECONNREFUSED\n  - → GET http://sut/x\n"
-            "    - accept: */*\n    - Authorization: Bearer abc\n    - cookie: session=xyz; a=b\n"
+            "    - accept: */*\n    - Authorization: Bearer abc\n    - X-Api-Key: k1\n    - X-Auth-Token: t1\n    - cookie: session=xyz; a=b\n"
             "  - ← 302 Found\n    - set-cookie: session=new; Path=/"
         )
 
         assert text.endswith(
-            "accept: */*\n    - Authorization: ****\n    - cookie: ****\n"
+            "accept: */*\n    - Authorization: ****\n    - X-Api-Key: ****\n    - X-Auth-Token: ****\n    - cookie: ****\n"
             "  - ← 302 Found\n    - set-cookie: ****"
         )
 
+    @allure.story("Only a header has a dash before it: the message of an error stays")
+    @pytest.mark.regression
+    @pytest.mark.parametrize("text", [
+        "token: must not be empty", "csrf_token: The CSRF token is missing.", "token: str = answer()['x']",
+        "\n" * 20_000, ("-" * 80 + "\n") * 1_000,     # an earlier pattern needed minutes for these
+    ], ids=["message", "form error", "source line", "empty lines", "separators"])
+    def test_what_is_no_header_stays(self, text):
+        assert al._clean(text) == text
+
     @allure.story("A Secret in a form or in the parameters arrives")
     @pytest.mark.regression
-    @pytest.mark.parametrize("part", ["form", "params"])
-    def test_a_secret_reaches_the_server(self, no_known_secrets, part):
+    @pytest.mark.parametrize(
+        ("part", "verb"),
+        [("params", "get"), ("params", "head")]
+        + [("form", verb) for verb in ("post", "put", "patch", "delete", "fetch")],
+    )
+    def test_a_secret_reaches_the_server(self, no_known_secrets, part, verb):
         def receive(*_args, **kwargs):
             # What Playwright does with them.
             sent = {name: str(value) for name, value in kwargs[part].items()}
             assert sent == {"password": "p&ss1", "page": "2"}
             raise LookupError("received")
 
-        api = SimpleNamespace(_sync=lambda result: result, _impl_obj=SimpleNamespace(get=receive, post=receive))
+        api = SimpleNamespace(_sync=lambda result: result, _impl_obj=SimpleNamespace(**{verb: receive}))
         api._mapping = SimpleNamespace(to_impl=lambda value: value)
-        send = al.APIRequestContext.get if part == "params" else al.APIRequestContext.post
         with pytest.raises(LookupError, match="received"):
-            send(api, "http://sut/x", **{part: {"password": Secret("p&ss1"), "page": 2}})
+            getattr(al.APIRequestContext, verb)(api, "http://sut/x", **{part: {"password": Secret("p&ss1"), "page": 2}})
 
     @allure.story("The outcome line is ONE line, and the exception is re-raised unchanged")
     @pytest.mark.regression

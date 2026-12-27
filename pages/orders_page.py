@@ -96,14 +96,6 @@ class OrdersPage(BasePage):
     def _row_number_css(self) -> str:
         return ".order-number"
 
-    def _row_for_number(self, order_number: str) -> Locator:
-        """Locator for the orders row containing *order_number*."""
-        return named(
-            self.page.locator(
-                f"xpath={self._row_by_number_xpath.format(number=xpath_literal(order_number))}"
-            ),
-            f"order row {order_number}", owner=self)
-
     def _row_view_btn_for_number(self, order_number: str) -> Locator:
         """Locator for the View link within the row for *order_number*.
 
@@ -169,7 +161,7 @@ class OrdersPage(BasePage):
         over the session from the download's URL, and the copy a human can open
         is filed under ``FW_DOWNLOAD_DIR`` by ``keep_downloaded_text``.
         """
-        file_name, body = self._download_via(self._export_csv_button.click)
+        file_name, body = self._download_via(lambda: self._export_csv_button.click(no_wait_after=True))
         text = body.decode("utf-8-sig")
         reader = csv.DictReader(io.StringIO(text))
         rows = list(reader)

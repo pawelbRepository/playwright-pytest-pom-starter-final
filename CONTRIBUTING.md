@@ -583,7 +583,7 @@ class Breadcrumbs(BasePage):
     def click_to_catalog(self) -> "CatalogPage":
         from pages.catalog_page import CatalogPage
         self._click_and_load(self._crumb("Catalog"))
-        self.page.wait_for_url(f"**{CatalogPage.PATH}")
+        self.page.wait_for_url(f"**{CatalogPage.PATH}", wait_until="domcontentloaded")
         return PageFactory.create(CatalogPage, self.page).wait_until_loaded()
 ```
 
@@ -724,9 +724,11 @@ so read the layer note on each before copying it:
   ```python
   self._click_and_load(self._cart_link)      # waits for the new document
   cart = PageFactory.create(CartPage, self.page)
-  self.page.wait_for_url(f"**{cart.PATH}")   # native, no retry loop
+  self.page.wait_for_url(f"**{cart.PATH}", wait_until="domcontentloaded")
   return cart.wait_until_loaded()            # the right URL is not a rendered page
   ```
+
+  Without its `wait_until` the `wait_for_url` waits for every image and script of the page.
 
   This is exactly what every navbar navigator does
   (`CustomerNavbar.click_cart` / `click_catalog` / `click_sign_out`,
@@ -1055,16 +1057,21 @@ def test_admin_can_toggle_block_for_customer(self, request, v2_env, admin_at_das
     if users.is_blocked(CUSTOMER_JANE.email):
         users.toggle_block_for(CUSTOMER_JANE.email)
 
-    # 2. Restore — idempotent, registered BEFORE the mutation
+    # 2. Restore — idempotent, registered BEFORE the mutation, from whatever page the
+    #    test died on
     def unblock_jane() -> None:
+        users.navigate_to_and_wait(v2_env.app_url)
         if users.is_blocked(CUSTOMER_JANE.email):
             users.toggle_block_for(CUSTOMER_JANE.email)
+        assert users.is_active(CUSTOMER_JANE.email)
     request.addfinalizer(unblock_jane)
 
     # 3. Body
     assert users.is_active(CUSTOMER_JANE.email)
     users.toggle_block_for(CUSTOMER_JANE.email)
     assert users.is_blocked(CUSTOMER_JANE.email)
+    users.toggle_block_for(CUSTOMER_JANE.email)
+    assert users.is_active(CUSTOMER_JANE.email)
 ```
 
 Three cleanup shapes beyond that, all decided by *what would undo this if my
@@ -1699,24 +1706,12 @@ Key points:
   never do.
 
 > ⚠️ **Untested carryover — part of the `BasePage` native toolkit.**
-> `refresh()`, `wait_for_page_load()` / `wait_for_network_idle()`,
-> `expect_dialog_dismiss` and
+> `wait_for_page_load()` / `wait_for_network_idle()`, `expect_dialog_dismiss` and
 > the window/tab helpers (`window_count` / `switch_to_window` /
 > `close_current_window_and_switch`) are kept as a generic, documented
 > toolkit, but ShopMock's single-context, single-tab SUT never exercises
-> them — so there is **no e2e test covering them**.  Two of the three do
-> carry a unit pinning: `tests/unit/test_navigation_timeout_tier_units.py::TestNavigationTimeoutTier::test_window_switch_reapplies_both`
-> asserts that `switch_to_window` and `close_current_window_and_switch`
-> re-apply BOTH page-level timeout defaults to the page they land on (the
-> assertion default is session-global, bound once in conftest, and needs no
-> re-apply).  The tab flow and its bounds-checking are pinned too, by
-> `tests/unit/test_base_page_units.py::TestCloseCurrentWindowAndSwitch`
-> (`test_closes_and_adopts_the_remaining_window` and
-> `test_bad_index_raises_without_closing`).  What remains genuinely unproven is
-> `refresh()` / `wait_for_page_load()` / `wait_for_network_idle()`, the dialog
-> helpers, and `window_count`, which has no coverage of any kind.  If you build on one of those for your SUT, **add a test
-> alongside your use** — don't assume the helper is proven just because it is
-> documented here.
+> them — so there is **no e2e test covering them**, only unit tests on doubles.
+> If you build on one of them, **add a test alongside your use**.
 
 Verified by greps:
 
@@ -1852,7 +1847,7 @@ Before opening a PR:
 - [ ] `pytest tests/ --env=shopmock_v2 -m smoke` still passes
 - [ ] `pytest -m framework` passes — every browser-free framework test: the
   unit suite under `tests/unit/` **and** the architecture guards under
-  `tests/` (no SUT, no credentials, well under a minute).  **This line is not covered by any
+  `tests/` (no SUT, no credentials).  **This line is not covered by any
   other**: the framework tests are OPT-IN, so neither `-m smoke` nor a plain
   `pytest` selects them.  They join a run only when the command line asks —
   `-m framework`, or a path inside `tests/unit/` or a `tests/test_*.py` guard.
@@ -1875,7 +1870,7 @@ Before opening a PR:
 - [ ] Every click that follows a link or submits a form goes through
   `self._click_and_load(locator)`
 - [ ] Every navigator that lands on a new page syncs web-first before
-  returning — `self.page.wait_for_url(f"**{next_page.PATH}")` then
+  returning — `self.page.wait_for_url(f"**{next_page.PATH}", wait_until="domcontentloaded")` then
   `return next_page.wait_until_loaded()` for a page with a `PATH`, and
   `return next_page.wait_until_loaded()` alone for a PATH-less one (which
   therefore implements `wait_until_loaded()` too)
@@ -1944,7 +1939,7 @@ Top five to remember:
    instantiation, not a Playwright action — Playwright auto-waits on
    the *next* locator action but cannot auto-wait on a navigation that
    has not been driven yet.  Click through `self._click_and_load(locator)`,
-   then `self.page.wait_for_url(f"**{next_page.PATH}")` and
+   then `self.page.wait_for_url(f"**{next_page.PATH}", wait_until="domcontentloaded")` and
    `return next_page.wait_until_loaded()` (PATH page), or the
    `wait_until_loaded()` alone (PATH-less).  See
    [Web-first navigation via `wait_for_url`](INTENTIONAL_DECISIONS.shared.md#4-web-first-navigation-via-wait_for_url--the-path-less-wait_until_loaded-fallback).
@@ -2005,7 +2000,8 @@ SUT-scoped layers.
 
 Start:
 - [ ] Clone the starter with its git history; a copy of the files cannot take updates (7).
-- [ ] `git remote rename origin starter`, then `git remote add origin <your repository>`.
+- [ ] `git remote rename origin starter`, `git remote add origin <your repository>`, then
+      `git push -u origin main`: until then a plain `git push` goes to the starter.
 - [ ] Install (README, Quick start, points 1 and 2) and see `pytest -m framework` pass.
 - [ ] No login form (single sign-on, client certificate)?  Read the box in step 1 first.
 
@@ -2257,7 +2253,8 @@ Check:
      together.  Adapt `.cursor/README.md` and `AGENTS.md` to what is left.
    - `README.md` (the introduction, "Quick start", "Seeded defects"), `RUNNING.md`
      (section 1.2 and the `--env` values), and the name, description and authors in
-     `pyproject.toml`.  Delete `shopmock-testy-przewodnik.md`.
+     `pyproject.toml`.  Delete `shopmock-testy-przewodnik.md`
+     and the reviews of the starter itself: `framework_*.md`, `code_review_prompt.md`.
 
 6. **Smoke-check.**
    - Run `pytest -m smoke --env=<your_env>`.  (`--browser chromium` picks the

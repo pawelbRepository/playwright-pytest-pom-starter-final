@@ -436,6 +436,7 @@ Playwright's own waiters rather than a manual retry loop:
       try:                                             # brief PROBE-tier grace only
           self._page.wait_for_url(
               _landed,
+              wait_until="commit",                         # only the address counts here
               timeout=self._ms(timeout if timeout is not None else self._probe_timeout),
           )
       except PlaywrightTimeoutError as exc:            # wrong landing → expected-vs-actual
@@ -445,8 +446,10 @@ Playwright's own waiters rather than a manual retry loop:
   ```
 
   A click that navigates to a `PATH` page follows the same two steps:
-  `self.page.wait_for_url(f"**{next_page.PATH}")`, then
-  `return next_page.wait_until_loaded()`.  `LoginPage.sign_in`,
+  `self.page.wait_for_url(f"**{next_page.PATH}", wait_until="domcontentloaded")`, then
+  `return next_page.wait_until_loaded()`.  The default of `wait_until` is `load`: every
+  image and script counts, and one that never answers fails a page that is ready.
+  `LoginPage.sign_in`,
   `AdminLoginPage.sign_in` and `RegisterPage.submit` are the one deliberate
   exception, and only in their timeout handler — they give the redirect the
   probe tier and return the destination even when it never arrives (a
@@ -472,7 +475,7 @@ Playwright's own waiters rather than a manual retry loop:
   ```python
   self._click_and_load(self._cart_link)
   cart = PageFactory.create(CartPage, self.page)
-  self.page.wait_for_url(f"**{cart.PATH}")
+  self.page.wait_for_url(f"**{cart.PATH}", wait_until="domcontentloaded")
   return cart.wait_until_loaded()
   ```
 
@@ -828,7 +831,7 @@ leaf helpers and the `test_data/` parameter types, and never `workflows/`.
 It runs under `-m framework`
 ([§33](#33-the-guard--unit-test-suite-as-enforced-invariants)).
 
-**Pinned by** `tests/test_layer_contract.py` (all three rules, AST),
+**Pinned by** `tests/test_layer_contract.py` (all rules, AST),
 `tests/e2e/test_catalog_and_cart.py` (asserts only on page-object
 methods), every page object (web-first `expect` internal),
 `workflows/auth_workflow.py` / `workflows/checkout_workflow.py` (never
@@ -1674,7 +1677,8 @@ under `examples/`.
 delete the mock, point `APP_URL` at their own SUT.  Co-location means
 the full worked example arrives **in one clone** (no `git submodule
 update --init`), a single `Remove-Item -Recurse mock_app/` +
-`environments.json` edit completes the adoption, and CI uses the
+`environments.json` edit removes the example application (the rest:
+CONTRIBUTING.md, section 11), and CI uses the
 bundled mock with no cross-repo plumbing.
 
 A submodule / separate `…-shopmock-example` repo would add ceremony,
@@ -1968,9 +1972,9 @@ How:
    - a log record, whoever writes it;
    - a result of Allure on its way to the disk: titles, parameters and errors of tests,
      steps and fixtures;
-   - the report of pytest (`pytest_runtest_makereport`), which the console,
-     `report.html` and a JUnit file print: the error, what `--tb=long` adds, what the
-     test printed.
+   - the report of pytest (`pytest_runtest_makereport`, and `pytest_runtest_logreport`
+     for a subtest), which the console, `report.html` and a JUnit file print: the error,
+     what `--tb=long` adds, what the test printed, its properties.
 
    A step, a log line or an assertion a project adds is therefore covered without any
    work, also with `FW_LOG_ACTIONS=false`.  The page source and the browser's console
@@ -1984,8 +1988,10 @@ How:
      a single sign-on, a signed link.  They are known by the name of the parameter
      (`_TOKEN_PARAMETERS`; `code`, `key` and `ticket` only with 20 characters or more,
      because a short one is a coupon), `user:password@host` by its form and a JSON Web
-     Token by its shape.  A harmless parameter with such a name (`page_token`) is hidden
-     too.
+     Token by its shape.
+
+   Now and then this hides something harmless: a parameter named `page_token`, or an
+   e-mail typed in a form whose id says "password" (`#forgot-password-form #email`).
 
    `FW_MASK_PERSONAL_DATA=true` drops the Aria snapshot altogether.
 
@@ -1998,8 +2004,8 @@ How:
      `Secret(token)`;
    - plain text typed with `page.fill()` instead of a locator (a `Secret` is known either
      way);
-   - what a test attaches itself (`allure.attach`), a `warnings.warn`, and the console of
-     a run with `-s`.
+   - what a test attaches itself (`allure.attach`), a `warnings.warn`, the console of a run
+     with `-s`, and the header of a run with `--base-url`: its plugins print the address.
 
 **A `Secret` turned into text is `****`.**  `fill`, JSON `data=`, `multipart=` and
 headers send the real value, and so do `form=` and `params=` given as a `dict`
@@ -3715,8 +3721,8 @@ ShopMock pages do not need it: their documents arrive complete.
 `pages/admin_users_page.py::get_visible_emails` does NOT settle, because its
 page has no empty-state branch to race: the admin user list always carries the
 seeded accounts, so there is no second marker to disambiguate against, and its
-caller arrives through `AdminNavbar.open_users` (whose `wait_for_url` defaults
-to `wait_until="load"`) and asserts `is_page_loaded()` before reading.  Adding
+caller arrives through `AdminNavbar.open_users` (whose `_click_and_load` waits
+for the complete document) and asserts `is_page_loaded()` before reading.  Adding
 the settle "for symmetry" would hard-code *an admin user list is never empty* —
 true of this SUT, and a full assertion-tier timeout inside a getter for an
 adopter whose table legitimately is.

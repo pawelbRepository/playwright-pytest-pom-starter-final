@@ -150,6 +150,13 @@ def test_pages_and_workflows_never_assert() -> None:
     )
 
 
+# By name, not by the prefix ``get_by_``: ``orders.get_by_number("17")`` is a page object's.
+_LOCATOR_METHODS = frozenset({
+    "locator", "frame_locator", "get_by_role", "get_by_text", "get_by_label",
+    "get_by_placeholder", "get_by_test_id", "get_by_title", "get_by_alt_text",
+})
+
+
 def _locator_api_breach(node: ast.AST) -> str | None:
     """Name the Playwright Locator-API call this node makes, if any."""
     if not isinstance(node, ast.Call):
@@ -160,9 +167,7 @@ def _locator_api_breach(node: ast.AST) -> str | None:
         return "expect(...)"
     if isinstance(func, ast.Attribute):
         attr = func.attr
-        if attr in ("locator", "frame_locator"):
-            return f".{attr}(...)"
-        if attr.startswith("get_by_"):
+        if attr in _LOCATOR_METHODS:
             return f".{attr}(...)"
         # ``pw.expect(...)`` — the same breach reached through the module rather
         # than the symbol, which is what an ``import playwright.sync_api as pw``
@@ -262,9 +267,15 @@ def test_nobody_uses_private_attributes_of_another_object() -> None:
 
 
 def test_the_locator_detector_on_hand_written_code() -> None:
-    source = "page.locator('a')\npage.frame_locator('b')\npage.get_by_role('c')\nexpect(x)\nexpect.soft(x)\ncart.get_rows()\n"
+    source = (
+        "page.locator('a')\npage.frame_locator('b')\npage.get_by_role('c')\nexpect(x)\nexpect.soft(x)\n"
+        "cart.get_rows()\norders.get_by_number(1)\n"
+    )
     hits = sorted(n.lineno for n in ast.walk(ast.parse(source)) if _locator_api_breach(n))
     assert hits == [1, 2, 3, 4, 5], hits
+    from playwright.sync_api import Page    # not at the top: the edit hook loads this file
+
+    assert {name for name in dir(Page) if name.startswith("get_by_")} <= _LOCATOR_METHODS
 
 
 def test_the_private_attribute_detector_on_hand_written_code() -> None:

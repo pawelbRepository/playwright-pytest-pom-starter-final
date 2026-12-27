@@ -72,8 +72,8 @@ _TOKENS = (
     # These have an everyday meaning too (the ``code`` of a coupon), but not with 20
     # characters: a sign-on, a reset link, an API key.
     _parameter(r"code|ticket|[\w.-]*key", f"{_CHAR}{{20,}}"),
-    # https://user:password@host
-    re.compile(r"""(://[^/\s:@"'<>]*:)[^/\s@"'<>]+(?=@)"""),
+    # https://user:password@host, up to the last @
+    re.compile(r"""(://[^/\s:@"'<>]*:)[^/\s"'<>]+(?=@)"""),
 )
 # A JSON Web Token, wherever it stands on its own; an escape before it is not a part of it.
 _JWT = re.compile(
@@ -95,7 +95,7 @@ def remember_secret(value: str) -> None:
 def _spellings(char: str) -> str:
     """A pattern for *char* as text, HTML, JSON and a URL write it: ``&``, ``&amp;``, ``%26``."""
     ways = {char, escape(char), json.dumps(char)[1:-1], quote(char, safe="")}
-    ways |= {" ": {"+"}, "\xa0": {"&nbsp;"}}.get(char, set())
+    ways |= {" ": {"+"}, "\xa0": {"&nbsp;"}, "'": {"\\'"}}.get(char, set())    # the last one in a repr
     return f"(?:{'|'.join(map(re.escape, ways))})" if len(ways) > 1 else re.escape(char)
 
 
@@ -110,8 +110,22 @@ def _pattern(secrets: frozenset[str]) -> re.Pattern[str]:
     return re.compile("|".join(anywhere))
 
 
+# pytest colours the values of a failed ``==``, with ``-n`` always.  A colour code before a
+# secret, or in the middle of it, would keep the patterns from finding it.
+_TERMINAL_CODE = re.compile(r"\x1b\[[0-?]*[A-Za-z]")
+
+
 def hide_secrets(text: str) -> str:
     """*text* with ``****`` in place of every remembered secret and of tokens in addresses."""
+    text = _hide(text)
+    if "\x1b[" in text:
+        plain = _TERMINAL_CODE.sub("", text)
+        if (clean := _hide(plain)) != plain:    # only then the text loses its colours
+            return clean
+    return text
+
+
+def _hide(text: str) -> str:
     if known_secrets:   # first: a token ends at a space or a "#", a password may hold one
         text = _pattern(frozenset(known_secrets)).sub("****", text)
     for token in _TOKENS:

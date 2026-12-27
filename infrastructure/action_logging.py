@@ -105,8 +105,8 @@ _PATCHED = False
 # Selectors containing any of these have their FILLED value masked in the log.
 # Substring match over selector + variable name, so keep tokens collision-safe:
 # "auth" (author/authorize) and "code" (coupon, zip) are deliberately NOT listed —
-# they would keyword-mask ordinary fields.  "pin" is matched as a whole word
-# (``_PIN``), because of spinner/pinned.
+# they would keyword-mask ordinary fields.  "pin", "otp" and "ssn" are looked for as
+# words (``_SHORT_SECRETS``), because of spinner, hotPrice and businessName.
 #
 # TWO tiers (user decision 2026-07-23): SECRETS are masked ALWAYS (password /
 # card / token); PERSONAL data (email / name / address / phone) is masked
@@ -127,7 +127,7 @@ _PATCHED = False
 # selector, since ``_mask_loc`` searches selector and label together).
 _SECRETS = (
     "password", "passwd", "pwd", "cvv", "cvc", "secret",
-    "token", "otp", "passphrase", "ssn", "mfa", "apikey", "api_key",
+    "token", "passphrase", "mfa", "apikey", "api_key",
     "one-time-code", "hasło", "haslo", "passwort", "kennwort",
     # Payment card — QUALIFIED: the bare "card" token masked UI "card"
     # layout reads (wishlist-card, admin-order-detail-card, order numbers/SKUs).
@@ -136,7 +136,11 @@ _SECRETS = (
     "card_number", "card-number", "card number", "cardnumber",
     "payment-card", "payment card", "expiry", "card-expiry", "card_expiry",
 )
-_PIN = re.compile(r"(?<![a-z])pin(?![a-z])")
+# Only where a word starts or ends, or before what such a field is called (``loginotpcode``).
+_SHORT_SECRETS = re.compile(
+    r"(?<![a-z])(?:pin(?![a-z])|t?otp|ssn)|(?:otp|ssn)(?=$|[^a-z]|code|input|field|box)"
+)
+_NEW_WORD = re.compile(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")    # userPin, PINCode
 _PERSONAL = (
     "email", "address", "street", "shipping",
     # ``shipping`` covers the ORDER SUMMARY reads (``#order-detail-shipping`` /
@@ -284,7 +288,8 @@ def _is_sensitive(haystack: str) -> bool:
     low = haystack.lower()
     if any(marker in low for marker in _MESSAGE_ELEMENTS):
         return False
-    return bool(_PIN.search(low)) or any(tok in low for tok in _sensitive_tokens())
+    words = _NEW_WORD.sub(" ", haystack).lower()
+    return bool(_SHORT_SECRETS.search(words)) or any(tok in low for tok in _sensitive_tokens())
 
 
 def _mask(selector: str, value: str) -> str:
@@ -312,8 +317,11 @@ def _remember_typed_secret(loc: "Locator", value: object) -> None:
         remember_secret(value)
 
 
+# Playwright prints a header as "    - x-api-key: ...".  Without the dash "token: must not be
+# empty" is the message of an error.
 _AUTH_HEADER = re.compile(
-    r"^(\W*(?:proxy-|set-)?(?:cookie|authorization): ).+$", re.IGNORECASE | re.MULTILINE,
+    r"^([^\w\n]*+(?:(?:proxy-|set-)?(?:cookie|authorization)|(?<=- )[\w-]*(?:token|api-?key)): ).+$",
+    re.IGNORECASE | re.MULTILINE,
 )
 
 
@@ -338,11 +346,14 @@ def _clean(text: str) -> str:
 
 
 def _cleaned(value: object) -> object:
-    """*value* with every text in it cleaned: a list, or a part of a result or a report."""
+    """*value* with every text in it cleaned: a list, a dict, or a part of a result or a report."""
     if isinstance(value, str):
         return _clean(value)
+    if isinstance(value, dict):
+        return {name: _cleaned(part) for name, part in value.items()}
     if isinstance(value, (list, tuple)):
-        return type(value)([_cleaned(part) for part in value])
+        make = getattr(type(value), "_make", type(value))   # of a named tuple
+        return make([_cleaned(part) for part in value])
     if type(value).__module__.startswith(("allure_commons.", "_pytest.")) and hasattr(value, "__dict__"):
         for name, part in vars(value).items():
             setattr(value, name, _cleaned(part))
@@ -382,11 +393,15 @@ def hide_in_exception(exc: BaseException | None) -> None:
 
 
 def hide_in_report(report) -> None:
-    """Clean the report of a test: its traceback, also the arguments ``--tb=long`` adds, and
-    what the test printed."""
+    """Clean the report of a test: its traceback, also the arguments ``--tb=long`` adds, what
+    the test printed and what ``record_property`` puts into a JUnit file."""
     with _never_fatal("the report of pytest"):
         report.longrepr = _cleaned(report.longrepr)
         report.sections = [(title, _clean(text)) for title, text in report.sections]
+        report.user_properties = [(name, _cleaned(value)) for name, value in report.user_properties]
+        if context := getattr(report, "context", None):     # what ``subtests.test`` was given
+            for name in ("msg", "kwargs"):
+                object.__setattr__(context, name, _cleaned(getattr(context, name)))
 
 
 class _AllureGate:
@@ -959,8 +974,8 @@ def enable_action_logging() -> None:
         _page_wait_for_url.__qualname__ = "Page.wait_for_url"
         Page.wait_for_url = _page_wait_for_url
 
-    # Page.reload: reached only via BasePage.refresh(), itself currently unexercised
-    # by any flow — patched alongside goto so the nav trail has no hole.
+    # Page.reload: reached only via BasePage.refresh(), patched alongside goto so the
+    # nav trail has no hole.
     _reload = getattr(Page, "reload", None)
 
     if _reload is not None:

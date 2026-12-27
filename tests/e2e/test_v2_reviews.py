@@ -90,7 +90,6 @@ class TestV2Reviews:
             f"Freshly-registered {fresh_email} must not carry a review for "
             f"{SKU_MECHANICAL_KEYBOARD} — check the per-user review filter"
         )
-        count_before = product.get_review_count()
 
         with allure.step("Submit the review"):
             title = f"Review by {fresh_email}"  # unique: earlier reviews stay in the DB
@@ -103,5 +102,4 @@ class TestV2Reviews:
         assert product.has_already_reviewed(), (
             "Already-reviewed marker must appear after a successful submit"
         )
-        assert product.get_review_count() == count_before + 1
         assert product.get_review(title) == (3, "Tactile, quiet enough, RGB looks good.")

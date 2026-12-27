@@ -215,7 +215,9 @@ def _always_true(test: ast.expr) -> bool:
         sides = {ast.GtE: (test.left, test.comparators[0]), ast.LtE: (test.comparators[0], test.left)}
         count, zero = sides.get(type(test.ops[0]), (None, None))
         return _is_count(count) and ast.unparse(zero) == "0"
-    return isinstance(test, (ast.Constant, ast.JoinedStr)) or (isinstance(test, ast.Tuple) and bool(test.elts))
+    if isinstance(test, ast.Constant):
+        return bool(test.value)     # ``assert False, "why"`` fails, as it should
+    return isinstance(test, ast.JoinedStr) or (isinstance(test, ast.Tuple) and bool(test.elts))
 
 
 @functools.cache
@@ -416,6 +418,7 @@ def test_ineffective_detector() -> None:
         "    assert x == 1 or True\n"
         "    assert len(x) >= 0\n"
         "    assert 0 <= x.count()\n"
+        "    if x.is_gone():\n        assert False, 'must not get here'\n"
     )
     assert _ineffective(_fn(source)) == [2, 3, 5, 9, 18, 19, 20, 21]
 

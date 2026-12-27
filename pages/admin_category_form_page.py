@@ -72,7 +72,7 @@ class AdminCategoryFormPage(BasePage):
 
         self._click_and_load(self._save_button)
         categories = PageFactory.create(AdminCategoriesPage, self.page)
-        self.page.wait_for_url(f"**{categories.PATH}")
+        self.page.wait_for_url(f"**{categories.PATH}", wait_until="domcontentloaded")
         return categories.wait_until_loaded()
 
     @allure.step("Click Save (expecting failure)")
@@ -93,5 +93,5 @@ class AdminCategoryFormPage(BasePage):
 
         self._click_and_load(self._cancel_button)
         categories = PageFactory.create(AdminCategoriesPage, self.page)
-        self.page.wait_for_url(f"**{categories.PATH}")
+        self.page.wait_for_url(f"**{categories.PATH}", wait_until="domcontentloaded")
         return categories.wait_until_loaded()

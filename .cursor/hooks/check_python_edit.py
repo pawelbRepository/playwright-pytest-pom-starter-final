@@ -63,7 +63,9 @@ PROTECTED_IN = {
 }
 
 # Fixtures of pytest and pytest-playwright: what is called on them is theirs.
-NATIVE_FIXTURES = {"page", "context", "browser", "playwright", "request"}
+NATIVE_FIXTURES = {
+    "page", "context", "browser", "playwright", "request", "monkeypatch", "caplog", "capsys", "subtests",
+}
 
 # Attributes that are NOT page-object methods: pytest, allure, Playwright, and
 # below the types a test handles values with.  The receiver is not looked at, so

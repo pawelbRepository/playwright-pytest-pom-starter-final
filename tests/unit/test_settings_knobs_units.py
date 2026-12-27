@@ -331,6 +331,12 @@ class TestReplacedLaunchArgsMirrorsEveryOption:
         assert cfg.browser_channel == expected_setting
         assert build_launch_args(cfg).get("channel") == expected_launch
 
+    @allure.story("--browser and --env reach Settings: each environment has its own profile folder")
+    @pytest.mark.regression
+    def test_browser_and_env_reach_settings(self):
+        cfg = self._drive_settings_fixture({"--browser": ["firefox"], "--env": "qa"})
+        assert (cfg.browser, cfg.env_name) == ("firefox", "qa")
+
     @allure.story("--headed reaches the launch args, not just the source text")
     @pytest.mark.regression
     def test_headed_reaches_launch(self, monkeypatch):
@@ -449,6 +455,15 @@ class TestAllureEnvironmentRecordsChannel:
         )
         written = (tmp_path / "environment.properties").read_text(encoding="utf-8")
         assert f"Channel={expected}" in written, written
+
+    @allure.story("The login in APP_URL stays out of the report")
+    @pytest.mark.regression
+    def test_the_login_in_the_address_is_hidden(self, tmp_path):
+        from utils.screenshot import attach_allure_environment
+
+        attach_allure_environment(Settings(), {"APP_URL": "https://qa:S3CRET@stage.example.com/app"}, str(tmp_path))
+        written = (tmp_path / "environment.properties").read_text(encoding="utf-8")
+        assert "URL=https://qa:****@stage.example.com/app\n" in written, "the password is in the file"
 
     @allure.story("A non-Chromium engine reports no channel, because none was applied")
     @pytest.mark.parametrize("engine", [Browser.FIREFOX, Browser.WEBKIT])

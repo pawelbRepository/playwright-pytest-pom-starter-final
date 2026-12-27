@@ -144,5 +144,5 @@ class CheckoutPage(BasePage):
         cart = PageFactory.create(CartPage, self.page)
         # Post-navigation sync.  ``cart.page`` IS ``self.page`` — use self for
         # clarity, and take the pattern from PATH so the route has one owner.
-        self.page.wait_for_url(f"**{cart.PATH}")
+        self.page.wait_for_url(f"**{cart.PATH}", wait_until="domcontentloaded")
         return cart.wait_until_loaded()

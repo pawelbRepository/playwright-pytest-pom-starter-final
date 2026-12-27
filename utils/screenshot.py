@@ -247,7 +247,7 @@ def attach_allure_environment(
     if env_config:
         lines.insert(
             0,
-            f"URL={_escape_properties_value(env_config.get('APP_URL', ''))}",
+            f"URL={_escape_properties_value(hide_secrets(env_config.get('APP_URL', '')))}",
         )
         lines.insert(
             1,

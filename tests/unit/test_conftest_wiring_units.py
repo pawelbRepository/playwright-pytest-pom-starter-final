@@ -50,9 +50,9 @@ class _Item:
         self.markers[marker.name] = marker
 
 
-def _collect(monkeypatch, version: str, items: list[_Item], expr: str = "") -> list[str]:
+def _collect(monkeypatch, version: str, items: list[_Item], expr: str = "", by_name: bool = False) -> list[str]:
     monkeypatch.setattr(conftest, "load_environment", lambda _env: {"APP_VERSION": version})
-    monkeypatch.setattr(conftest, "framework_tests_explicitly_requested", lambda _config: False)
+    monkeypatch.setattr(conftest, "framework_tests_explicitly_requested", lambda _config: by_name)
     config = SimpleNamespace(
         getoption=lambda name, default=None: {"--env": "any", "-m": expr}.get(name, default),
         hook=MagicMock(),
@@ -91,16 +91,22 @@ class TestCollectionHook:
         _collect(monkeypatch, _VERSION, [admin, customer])
         assert "admin" in admin.markers and "admin" not in customer.markers
 
-    def test_an_app_test_among_the_framework_tests_is_reported(self, monkeypatch):
+    @pytest.mark.parametrize("by_name", [False, True])   # started by name it runs, with the wrong settings
+    def test_an_app_test_among_the_framework_tests_is_reported(self, monkeypatch, by_name):
         lost = _Item("cart", "framework", fixtures=("page", "env_config"))
-        with pytest.warns(UserWarning, match=r"NOT run.*\n  cart$"):
-            _collect(monkeypatch, _VERSION, [lost, _Item("own", "framework", fixtures=("page",))])
+        own = _Item("own", "framework", fixtures=("page",))
+        with pytest.warns(UserWarning, match=r"counts as a framework test.*\n  cart$"):
+            _collect(monkeypatch, _VERSION, [lost, own], by_name=by_name)
 
 
 @allure.epic("Framework")
 @allure.feature("conftest wiring")
 @pytest.mark.regression
 class TestSessionGates:
+    def test_the_default_output_folder_is_the_one_of_pytest_ini(self):
+        """When they differ, traces go to a folder the next run deletes."""
+        assert f"--output={conftest._DEFAULT_OUTPUT}" in (_REPO / "pytest.ini").read_text(encoding="utf-8").split()
+
     def test_a_misspelled_variable_stops_the_run(self):
         # The sweep runs while conftest is being imported, so only a new process
         # can show that it is still called.
@@ -251,6 +257,12 @@ class TestFixturesAndHooks:
                 {**_ENVIRONMENT, "USER_PASSWORD": "", "_note": "ok", "ADMIN_EMIAL": "a@b.co"}
             )
 
+    def test_a_refused_address_does_not_show_its_password(self):
+        entry = {**_ENVIRONMENT, "USER_PASSWORD": "", "APP_URL": "http://qa:Top#S3CRET@sut.example"}
+        with pytest.raises(ValueError, match="must end before any") as refused:
+            Environment.from_dict(entry)
+        assert "http://qa:****@sut.example" in str(refused.value)
+
     def test_framework_tests_are_isolated(self, request):
         assert {
             "_framework_tests_ignore_ambient_env",
@@ -368,20 +380,34 @@ class TestFixturesAndHooks:
 
         assert attached == [(kind, page) for kind in kinds]
 
-    @pytest.mark.parametrize(("tracing", "said"), [("retain-on-failure", True), ("off", False)])
-    def test_a_failure_names_the_folder_of_its_trace(self, monkeypatch, caplog, tracing, said):
+    @pytest.mark.parametrize(
+        ("tracing", "when", "said"),
+        [("retain-on-failure", "call", True), ("retain-on-failure", "teardown", False), ("off", "call", False)],
+    )
+    def test_a_failure_names_the_folder_of_its_trace(self, monkeypatch, caplog, tracing, when, said):
         page = MagicMock(spec=playwright.sync_api.Page)
         monkeypatch.setattr(conftest, "collect_artifact_pages", lambda pg: [])
         item = SimpleNamespace(
-            nodeid="tests/e2e/x.py::t", funcargs={"page": page, "output_path": "out/x-py-t"},
+            nodeid="tests/e2e/x.py::t", funcargs={}, stash=pytest.Stash(),   # a fixture failed
             config=SimpleNamespace(getoption=lambda _name: tracing),
         )
-        report = SimpleNamespace(failed=True, when="call", longrepr="boom", longreprtext="boom", sections=[])
+        page.is_closed.return_value = False
+        item.stash[conftest._page_key] = page
+        conftest.output_path.__wrapped__("out/x-py-t", SimpleNamespace(node=item))
+        report = SimpleNamespace(failed=True, when=when, longrepr="boom", longreprtext="boom", sections=[])
         hook = conftest.pytest_runtest_makereport(item, SimpleNamespace(excinfo=None))
         next(hook)
         with caplog.at_level(logging.INFO), pytest.raises(StopIteration):
             hook.send(SimpleNamespace(get_result=lambda: report))
         assert ("out/x-py-t" in caplog.text) is said
+
+    def test_the_traces_of_a_run_are_deleted_once_only(self):
+        """A retry after the session fixtures are gone sets this one up again."""
+        deleted = []
+        request = SimpleNamespace(config=SimpleNamespace(stash=pytest.Stash()), getfixturevalue=deleted.append)
+        for _ in range(2):
+            conftest.delete_output_dir.__wrapped__(request)
+        assert deleted == ["delete_output_dir"]
 
     @pytest.mark.parametrize(
         ("node", "given", "folder"),
@@ -393,5 +419,5 @@ class TestFixturesAndHooks:
         ],
     )
     def test_a_retry_keeps_the_first_attempts_trace(self, node, given, folder):
-        request = SimpleNamespace(node=SimpleNamespace(**node))
+        request = SimpleNamespace(node=SimpleNamespace(stash=pytest.Stash(), **node))
         assert conftest.output_path.__wrapped__(given, request) == folder

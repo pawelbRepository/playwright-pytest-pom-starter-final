@@ -163,7 +163,7 @@ class TestDocumentationNamesEveryException:
     def test_variable_is_documented(self, variable):
         hits = [
             name for name in _DOC_FILES
-            if variable in (_REPO / name).read_text(encoding="utf-8")
+            if (_REPO / name).is_file() and variable in (_REPO / name).read_text(encoding="utf-8")
         ]
         assert hits, (
             f"{variable} is read straight from the environment but is not "

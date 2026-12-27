@@ -6,9 +6,12 @@ What is hidden: ``utils/secret.py``.  Where: the three gates of
 from __future__ import annotations
 
 import logging
+import re
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 import pytest
+from _pytest.subtests import SubtestContext
 from allure_commons import model2, plugin_manager
 from playwright.sync_api import Error as PlaywrightError
 
@@ -36,7 +39,7 @@ def no_known_secrets(monkeypatch):
     "https://bucket.example/f?X-Amz-Date=1&X-Amz-Signature=S3CRET&X-Amz-Security-Token=S3CRET", "/f?sig=S3CRET",
     "/login?email=a&password=S3CRET", "/login?passwd=S3CRET", "/login?pwd=S3CRET",
     "/x?mode=resetPassword&oobCode=S3CRET", "/sso?SAMLResponse=S3CRET", "/page;jsessionid=S3CRET?tab=1",
-    "https://qa:S3CRET@stage.example/x",
+    "https://qa:S3CRET@stage.example/x", "https://qa:p@S3CRET@stage.example/x",
     # These names are harmless with a short value.
     f"/callback?code={_LONG}&state=xyz", f"/ResetPassword?code={_LONG}", f"/cas?ticket={_LONG}", f"/x?subscription-key={_LONG}",
     # In HTML, in JSON and JavaScript, inside another address.
@@ -84,6 +87,46 @@ def test_a_password_with_a_hash_is_hidden_whole() -> None:
     assert hide_secrets("/login?user=jan&password=P@ss#word1") == "/login?user=jan&password=****"
 
 
+@pytest.mark.parametrize("secret", ["Hunter-22", "Pa\\ss-w0rd", "100%safeXY", "ab{0}cdefg", _JWT])
+def test_a_secret_is_hidden_in_a_coloured_comparison(secret) -> None:
+    """pytest colours the values of a failed ``==``: with ``-n`` always."""
+    from _pytest._io import TerminalWriter
+
+    Secret(secret)
+    writer = TerminalWriter()
+    writer.hasmarkup = True
+    coloured = writer._highlight(repr({"key": secret, "other": 7}))
+    assert "\x1b[" in coloured
+    assert re.sub(r"\x1b\[[\d;]*m", "", hide_secrets(coloured)) == "{'key': '****', 'other': 7}"
+
+
+def test_a_text_without_a_secret_keeps_its_colours() -> None:
+    Secret("Hunter-22")
+    for text in ("\x1b[33mhello\x1b[0m", "\x1b[2K\x1b[1Aprogress", "cut off \x1b["):
+        assert hide_secrets(text) == text
+
+
+@pytest.mark.parametrize("code", ["\x1b[2K\x1b[1A", "\x1b[K", "\x1b[?25l", "\x1b[ ", "\x1b["])
+def test_a_secret_after_another_terminal_code_is_hidden(code) -> None:
+    """A progress bar writes them.  The last two are cut off."""
+    Secret("Hunter-22")
+    assert "unter-22" not in hide_secrets(f"{code}Hunter-22")
+
+
+def test_two_words_a_terminal_code_keeps_apart_are_hidden_both() -> None:
+    """Without the code the first one would touch the second."""
+    Secret("Hunter-22")
+    Secret("Pass-word-1")
+    assert hide_secrets("Hunter-22\x1b[0mPass-word-1") == "********"
+    assert hide_secrets("Hunter-22\x1b[0mdone, \x1b[33mPass-word-1\x1b[0m") == "****done, ****"
+
+
+def test_a_secret_with_both_quotes_is_hidden_in_a_repr() -> None:
+    secret = "it's\"x9-1"
+    Secret(secret)
+    assert hide_secrets(repr([secret])) == "['****']"
+
+
 def test_the_word_password_is_no_secret() -> None:
     Secret("Password")
     assert hide_secrets("Fill input[name='password'], Password") == "Fill input[name='password'], Password"
@@ -122,18 +165,15 @@ def test_a_wrong_format_string_stays_a_matter_of_logging() -> None:
 # ── Where: the report of pytest ───────────────────────────────────────────
 
 def _report_of(request, test, **options):
-    """The report conftest's hook hands on for *test*, and the exception behind it."""
+    """The report the gate hands on for *test*, and the exception behind it."""
     call = pytest.CallInfo.from_call(test, "call")
-    item = SimpleNamespace(
-        nodeid="tests/e2e/test_x.py::test_x", funcargs={}, stash=pytest.Stash(), config=request.config,
-        get_closest_marker=lambda _name: None,
-    )
-    hook = conftest.pytest_runtest_makereport(item, call)
+    hook = conftest._ReportGate().pytest_runtest_makereport(call)
     next(hook)
     report = pytest.TestReport.from_item_and_call(request.node, call)
     if options:
         report.longrepr = call.excinfo.getrepr(**options)
     report.sections.append(("Captured stdout call", f"opened {_LINK}"))
+    report.user_properties += [("link", _LINK), ("answer", {"links": [_LINK]}), ("address", urlsplit(_LINK))]
     with pytest.raises(StopIteration):
         hook.send(SimpleNamespace(get_result=lambda: report))
     return report, call.excinfo.value
@@ -147,11 +187,32 @@ def test_an_assertion_of_the_project_is_clean(request) -> None:
     assert "reset?token=****" in report.longreprtext and "S3CRET" not in report.longreprtext
     assert "S3CRET" not in report.longrepr.reprcrash.message
     assert report.capstdout == "opened http://shop.example/reset?token=****"
+    assert report.user_properties[:2] == [
+        ("link", "http://shop.example/reset?token=****"), ("answer", {"links": ["http://shop.example/reset?token=****"]}),
+    ]
 
 
-def test_the_hook_runs_before_the_one_of_allure() -> None:
-    """Allure attaches what the test printed, so the text must be clean by then."""
-    assert conftest.pytest_runtest_makereport.pytest_impl["trylast"]
+def test_a_report_pytest_makes_later_is_clean() -> None:
+    """The report of a subtest gets its output after ``pytest_runtest_makereport``."""
+    context = SubtestContext(msg=f"opened {_LINK}", kwargs={"url": _LINK})
+    report = SimpleNamespace(
+        when="call", longrepr=None, sections=[("Captured stdout call", _LINK)], user_properties=[], context=context,
+    )
+    conftest._ReportGate().pytest_runtest_logreport(report)
+    assert report.sections == [("Captured stdout call", "http://shop.example/reset?token=****")]
+    assert context.msg == "opened http://shop.example/reset?token=****"
+    assert "S3CRET" not in repr(context) and "****" in context.kwargs["url"]
+    assert conftest._ReportGate.pytest_runtest_logreport.pytest_impl["tryfirst"]    # before the one of xdist
+
+
+def test_the_order_of_the_report_hooks(request) -> None:
+    """From the inside: the gate, so that Allure copies clean text; pytest, which turns a
+    failure into an xfail; the evidence of a failure."""
+    hooks = request.config.hook.pytest_runtest_makereport.get_hookimpls()
+    wrappers = [impl.plugin for impl in hooks if impl.hookwrapper or impl.wrapper]
+    names = [getattr(plugin, "__name__", type(plugin).__name__) for plugin in wrappers]
+    assert names[0] == "_ReportGate"
+    assert names.index("_pytest.skipping") < names.index(conftest.__name__)
 
 
 def test_the_arguments_a_long_traceback_prints_are_clean(request) -> None:

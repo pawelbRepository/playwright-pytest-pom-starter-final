@@ -152,7 +152,7 @@ class CustomerNavbar(BasePage):
         self._open_user_menu()
         self._click_and_load(self._logout_button)
         login = PageFactory.create(LoginPage, self.page)
-        self.page.wait_for_url(f"**{login.PATH}")
+        self.page.wait_for_url(f"**{login.PATH}", wait_until="domcontentloaded")
         return login.wait_until_loaded()
 
     @allure.step("Click cart")
@@ -161,7 +161,7 @@ class CustomerNavbar(BasePage):
 
         self._click_and_load(self._cart_link)
         cart = PageFactory.create(CartPage, self.page)
-        self.page.wait_for_url(f"**{cart.PATH}")
+        self.page.wait_for_url(f"**{cart.PATH}", wait_until="domcontentloaded")
         return cart.wait_until_loaded()
 
     @allure.step("Click Shop (catalog) in navbar")
@@ -170,7 +170,7 @@ class CustomerNavbar(BasePage):
 
         self._click_and_load(self._catalog_link)
         catalog = PageFactory.create(CatalogPage, self.page)
-        self.page.wait_for_url(f"**{catalog.PATH}")
+        self.page.wait_for_url(f"**{catalog.PATH}", wait_until="domcontentloaded")
         return catalog.wait_until_loaded()
 
     @allure.step("Click brand (also goes to catalog)")
@@ -179,7 +179,7 @@ class CustomerNavbar(BasePage):
 
         self._click_and_load(self._brand_link)
         catalog = PageFactory.create(CatalogPage, self.page)
-        self.page.wait_for_url(f"**{catalog.PATH}")
+        self.page.wait_for_url(f"**{catalog.PATH}", wait_until="domcontentloaded")
         return catalog.wait_until_loaded()
 
     @allure.step("Open profile from user menu")
@@ -189,7 +189,7 @@ class CustomerNavbar(BasePage):
         self._open_user_menu()
         self._click_and_load(self._menu_profile)
         profile = PageFactory.create(ProfilePage, self.page)
-        self.page.wait_for_url(f"**{profile.PATH}")
+        self.page.wait_for_url(f"**{profile.PATH}", wait_until="domcontentloaded")
         return profile.wait_until_loaded()
 
     @allure.step("Open my orders from user menu")
@@ -199,5 +199,5 @@ class CustomerNavbar(BasePage):
         self._open_user_menu()
         self._click_and_load(self._menu_orders)
         orders = PageFactory.create(OrdersPage, self.page)
-        self.page.wait_for_url(f"**{orders.PATH}")
+        self.page.wait_for_url(f"**{orders.PATH}", wait_until="domcontentloaded")
         return orders.wait_until_loaded()

@@ -362,6 +362,7 @@ class BasePage:
         try:
             self._page.wait_for_url(
                 _landed,
+                wait_until="commit",    # only the address: a slow script is no wrong landing
                 timeout=self._ms(timeout if timeout is not None else self._probe_timeout),
             )
         except PlaywrightTimeoutError as exc:
@@ -550,6 +551,10 @@ class BasePage:
     def _download_via(self, trigger: "Callable[[], object]") -> tuple[str, bytes]:
         """Run *trigger* (the click that starts a download) and return the file
         as ``(suggested_filename, content)``.
+
+        Click with ``no_wait_after=True``: a plain click waits for the server's answer
+        inside the action tier (5 s), so a slow export fails as a click timeout.  An export
+        the server answers with an error page fails here, waiting for the ``download``.
 
         ``FW_ACCEPT_DOWNLOADS`` is off by default (see ``Settings``), so the
         browser cancels the download; the ``download`` event still fires and

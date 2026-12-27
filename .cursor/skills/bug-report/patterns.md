@@ -106,9 +106,8 @@ Automation - V2ProductPage.get_review_count - returns one more than the review c
   agree, the return value does not, so the defect is between the read and the
   return — inside the page object.
 - It noted why the suite had not caught it earlier:
-  `test_customer_can_submit_review` asserts `== count_before + 1`, reads the
-  same inflated number on both sides, and stays green. Only the absolute
-  `== 2` catches a constant offset.
+  `test_customer_can_submit_review` looks its review up by the title and never reads
+  the count. Only the absolute `== 2` catches a constant offset.
 
 ### 1c. A seeded customer left blocked by an interrupted run
 

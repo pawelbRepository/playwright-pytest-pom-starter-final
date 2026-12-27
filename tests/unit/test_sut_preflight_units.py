@@ -44,6 +44,8 @@ from tests.conftest import (
 
 # The repo root, derived from THIS file rather than from the cwd — see _config().
 _REPO_ROOT = Path(__file__).resolve().parents[2]
+_PLAIN_HTTP = ssl.SSLError(1, "wrong version number")
+_PLAIN_HTTP.reason = "WRONG_VERSION_NUMBER"
 
 
 
@@ -308,8 +310,9 @@ class TestAssertSutIsUp:
             (urllib.error.URLError(ssl.SSLError(1, "alert certificate required")), True),
             (ConnectionResetError(10054, "reset by peer"), True),  # how Windows reports it
             (urllib.error.URLError(ssl.SSLCertVerificationError(1, "self-signed")), False),
+            (urllib.error.URLError(_PLAIN_HTTP), False),
         ],
-        ids=["TLS alert", "connection reset", "certificate we reject"],
+        ids=["TLS alert", "connection reset", "certificate we reject", "plain HTTP behind https://"],
     )
     def test_refused_handshake_counts_as_up(self, monkeypatch, error, up):
         def _raise(*_a, **_k):
@@ -342,6 +345,21 @@ class TestAssertSutIsUp:
         finally:
             reset_settings()
         assert seen["timeout"] == 42.0
+
+    @allure.story("https://user:password@host works in the browser, so it must pass here")
+    @pytest.mark.regression
+    def test_the_login_in_the_address_is_left_out_and_not_printed(self, monkeypatch):
+        asked = []
+
+        def _refuse(address, **_k):
+            asked.append(address)
+            raise urllib.error.URLError("connection refused")
+
+        monkeypatch.setattr("urllib.request.urlopen", _refuse)
+        with pytest.raises(pytest.exit.Exception) as excinfo:
+            assert_sut_is_up("https://qa:S3CRET@stage.example.com/app")
+        assert asked == ["https://stage.example.com/app"]
+        assert "https://qa:****@stage.example.com/app" in str(excinfo.value.msg)
 
     @allure.story("A transport failure stops the session, non-zero")
     @pytest.mark.regression
@@ -421,12 +439,12 @@ class TestPreflightTlsMirrorsTheBrowser:
         finally:
             reset_settings()
 
-    @allure.story("Plain HTTP needs no TLS context either way")
+    @allure.story("Plain HTTP is as tolerant: it may redirect to https with an internal certificate")
     @pytest.mark.regression
-    def test_http_passes_no_context(self, monkeypatch):
+    def test_http_passes_the_same_context(self, monkeypatch):
         seen = self._capture_context(monkeypatch)
         assert_sut_is_up("http://localhost:5002")
-        assert seen["context"] is None
+        assert seen["context"].verify_mode == ssl.CERT_NONE
 
 
 def _config(numprocesses=None, workerinput=None, collectonly=False, m="", args=(),

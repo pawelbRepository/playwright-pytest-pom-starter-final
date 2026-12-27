@@ -66,11 +66,11 @@ implements `wait_until_loaded()` when something navigates to it.
   the current page (menu, radio button, `fetch`) stays `locator.click()` plus an
   `expect` on what changes.
 - **A method that lands on another page returns through its wait**:
-  `self.page.wait_for_url(f"**{NextPage.PATH}")` then
+  `self.page.wait_for_url(f"**{NextPage.PATH}", wait_until="domcontentloaded")` then
   `return next_page.wait_until_loaded()`, or the second line alone for a
   PATH-less page and for an address with parameters. Never sync on another page
   object's private element.
-  `tests/test_readiness_contract.py` enforces both.
+  `tests/test_readiness_contract.py` enforces both, except the `wait_until`.
 - Navigate through the navbars (`catalog.navbar.open_orders()`,
   `navbar.click_cart()`); the v2 extras live on the v2 navbar overrides.
 

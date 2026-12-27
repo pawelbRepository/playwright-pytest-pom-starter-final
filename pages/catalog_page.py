@@ -114,5 +114,5 @@ class CatalogPage(BasePage):
         # hint documents intent and survives viewport changes.
         view.scroll_into_view_if_needed()
         self._click_and_load(view)
-        self.page.wait_for_url("**/product/**")
+        self.page.wait_for_url("**/product/**", wait_until="domcontentloaded")
         return PageFactory.create(ProductPage, self.page).wait_until_loaded()

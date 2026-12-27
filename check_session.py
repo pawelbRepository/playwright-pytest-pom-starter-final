@@ -183,7 +183,7 @@ def main() -> int:
     # is None both for a bundled Chromium and for an engine that has no
     # channels, and printing 'bundled chromium' under FW_BROWSER=firefox was
     # simply false.
-    print(f"  environment        : {args.env} (version {cfg.app_version.value}) at {url}")
+    print(f"  environment        : {args.env} (version {cfg.app_version.value}) at {hide_secrets(url)}")
     print(f"  channel            : "
           f"{cfg.launch_channel() or f'bundled {cfg.browser.value}'}")
     print(f"  browser profile    : {profile_dir or 'off (throw-away context)'}")
@@ -231,9 +231,12 @@ def main() -> int:
 
         page = context.pages[0] if context.pages else context.new_page()
         try:
-            response = page.goto(f"{url.rstrip('/')}{CatalogPage.PATH}")
+            response = page.goto(   # as ``BasePage.open`` does it
+                f"{url.rstrip('/')}{CatalogPage.PATH}",
+                wait_until="domcontentloaded", timeout=cfg.page_load_timeout * 1000,
+            )
         except PlaywrightError as exc:
-            print(f"  UNREACHABLE — {(str(exc).splitlines() or [type(exc).__name__])[0]}")
+            print(f"  UNREACHABLE — {(hide_secrets(str(exc)).splitlines() or [type(exc).__name__])[0]}")
             print("  The catalog page did not load (no answer, a timeout or a TLS / "
                   "certificate failure — the line above says which): is the app "
                   "running, and is --env / --url right?")
@@ -298,6 +301,6 @@ if __name__ == "__main__":
     try:
         code = main()
     except Exception as exc:  # a traceback would exit 1, which means "anonymous"
-        print(f"  FAILED — {type(exc).__name__}: {exc}")
+        print(f"  FAILED — {type(exc).__name__}: {hide_secrets(str(exc))}")
         code = 4
     sys.exit(code)

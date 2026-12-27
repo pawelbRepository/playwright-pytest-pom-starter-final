@@ -245,7 +245,7 @@ class CartPage(BasePage):
 
         self._click_and_load(self._checkout_button)
         checkout = PageFactory.create(CheckoutPage, self.page)
-        self.page.wait_for_url(f"**{checkout.PATH}")
+        self.page.wait_for_url(f"**{checkout.PATH}", wait_until="domcontentloaded")
         return checkout.wait_until_loaded()
 
     @allure.step("Click Continue shopping")
@@ -254,5 +254,5 @@ class CartPage(BasePage):
 
         self._click_and_load(self._continue_shopping_button)
         catalog = PageFactory.create(CatalogPage, self.page)
-        self.page.wait_for_url(f"**{catalog.PATH}")
+        self.page.wait_for_url(f"**{catalog.PATH}", wait_until="domcontentloaded")
         return catalog.wait_until_loaded()

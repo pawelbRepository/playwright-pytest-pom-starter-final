@@ -71,6 +71,7 @@ from utils.screenshot import (
     collect_artifact_pages,
     setup_console_logging,
 )
+from utils.secret import hide_secrets
 
 # ── .env → os.environ ────────────────────────────────────────────────────
 # Load the repo-root ``.env`` into the PROCESS environment, before anything
@@ -237,7 +238,7 @@ _quarantine_unreadable_temp_root(_PYTEST_EFFECTIVE_TEMP_ROOT)
 assert_known_env_vars()
 
 # ── Secrets and tokens out of logs and reports ───────────────────────────
-# Unconditional.  The report of pytest has its gate in ``pytest_runtest_makereport``.
+# Unconditional.  The report of pytest has its gate in ``_ReportGate``.
 enable_secret_hiding()
 
 # ── Assertion logging (expect proxy) ─────────────────────────────────────
@@ -314,6 +315,7 @@ if TYPE_CHECKING:
 
 _allure_dir_key = pytest.StashKey[str]()
 _env_config_key = pytest.StashKey[dict]()
+_exit_reason_key = pytest.StashKey[str]()
 # Where @allure.testcase("SM-TC-NNN") links to.  Points at main: a case added on
 # a branch links once the branch is merged.
 _TEST_CASE_LINK_PATTERN = (
@@ -579,10 +581,11 @@ def _find_page_in_funcargs(funcargs: dict) -> _PlaywrightPage | None:
     return None
 
 
-# The page a test got from the ``page`` fixture.  ``funcargs`` is filled only
-# after ALL of a test's fixtures succeeded, so when a sign-in fixture fails the
-# hook would find no page there, and the report no screenshot.
+# The page a test got from the ``page`` fixture, and the folder of its trace.  When a
+# sign-in fixture fails, the hook does not find them in ``funcargs``, and the report would
+# have no screenshot.
 _page_key = pytest.StashKey[_PlaywrightPage]()
+_output_path_key = pytest.StashKey[str]()
 
 
 # ── CLI options ──────────────────────────────────────────────
@@ -962,12 +965,13 @@ def pytest_collection_modifyitems(config, items) -> None:
         # SUT, so the framework's own tests stay out of it unless asked for.
         # They are DESELECTED rather than skipped, so they never show up as
         # green in a report that did not actually exercise them.
-        if not want_framework and item.get_closest_marker("framework"):
+        is_framework = item.get_closest_marker("framework")
+        # Every browser fixture, and ``env``, leads to ``env_config``.
+        if is_framework and "env_config" in getattr(item, "fixturenames", ()):
+            misplaced.append(item.nodeid)
+        if not want_framework and is_framework:
             deselected.append(item)
             framework_skipped += 1
-            # Every browser fixture, and ``env``, leads to ``env_config``.
-            if "env_config" in getattr(item, "fixturenames", ()):
-                misplaced.append(item.nodeid)
             continue
         if any(item.get_closest_marker(marker) for marker in unwanted_markers):
             deselected.append(item)
@@ -1020,8 +1024,9 @@ def pytest_collection_modifyitems(config, items) -> None:
 
     if misplaced and getattr(config, "workerinput", {}).get("workerid") in (None, "gw0"):
         warnings.warn(
-            "These tests use the application but were NOT run: a file directly in "
-            "tests/ or in tests/unit/ counts as a framework test.  Move them to "
+            "These tests use the application, but a file directly in tests/ or in "
+            "tests/unit/ counts as a framework test: a plain pytest does NOT run it, and "
+            "started by name it ignores FW_* and the version of --env.  Move them to "
             "tests/e2e/.\n  " + "\n  ".join(misplaced),
             UserWarning,
             stacklevel=1,  # a collection hook: no user frame above us
@@ -1139,10 +1144,13 @@ def pytest_collection_finish(session) -> None:
 
 # pytest.ini's own ``--output``: the one value that means "nobody chose a folder".
 _DEFAULT_OUTPUT = "reports/playwright"
+_output_ready_key = pytest.StashKey[bool]()
 
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_configure(config) -> None:
+    config.pluginmanager.register(_ReportGate())
+
     # Seed pytest-playwright's ``--browser`` from Settings when the CLI is silent,
     # so FW_BROWSER actually decides the engine (otherwise pytest-playwright keeps
     # its own chromium default while Settings.browser says firefox — a dead
@@ -1273,10 +1281,12 @@ def pytest_configure(config) -> None:
     # Trace / video (pytest-playwright ``--output``).  Redirect into the run
     # folder only when grouping; otherwise leave the pytest.ini default
     # (``reports/playwright``) untouched so flat-mode behaviour is unchanged.
-    # Any other value was asked for on the command line (or is what the
-    # controller already handed to this xdist worker) and is kept.
-    if per_run and getattr(config.option, "output", None) == _DEFAULT_OUTPUT:
-        config.option.output = str(reports_dir / "playwright")
+    # Any other value was asked for on the command line and is kept.  (An xdist worker
+    # gets the controller's.)
+    run_output = str(reports_dir / "playwright")
+    if per_run and getattr(config.option, "output", None) in (_DEFAULT_OUTPUT, run_output):
+        config.option.output = run_output
+        config.stash[_output_ready_key] = True      # new with this run: nothing to delete
 
 
 @pytest.hookimpl(optionalhook=True)
@@ -1465,12 +1475,14 @@ def assert_sut_is_up(app_url: str, timeout: float | None = None) -> None:
     if timeout is None:
         timeout = get_settings().page_load_timeout
     context: ssl.SSLContext | None = None
-    if app_url.lower().startswith("https://") and get_settings().ignore_https_errors:
+    if get_settings().ignore_https_errors:      # for http:// too: it may redirect to https://
         context = ssl.create_default_context()
         context.check_hostname = False
         context.verify_mode = ssl.CERT_NONE
     try:
-        urllib.request.urlopen(app_url, timeout=timeout, context=context).close()
+        # urllib would take the login of https://user:password@host for a part of the host.
+        address = re.sub(r"//[^/]*@", "//", app_url)
+        urllib.request.urlopen(address, timeout=timeout, context=context).close()
     except urllib.error.HTTPError:
         return  # the server answered; the status code is not our business
     except Exception as exc:  # URLError, timeout, malformed URL…
@@ -1490,7 +1502,7 @@ def assert_sut_is_up(app_url: str, timeout: float | None = None) -> None:
             )
             return
         pytest.exit(
-            f"SUT is not answering on {app_url} ({type(exc).__name__}: {exc}).\n"
+            f"SUT is not answering on {hide_secrets(app_url)} ({type(exc).__name__}: {exc}).\n"
             "  Start your SUT first, then re-run.\n"
             "  (Using the bundled demo app?  python mock_app/run_all.py — an\n"
             "   adopter who removed mock_app/ starts their own service instead.)\n"
@@ -2009,6 +2021,20 @@ def browser_context_args(browser_context_args: dict, settings: Settings, request
     return args
 
 
+@pytest.fixture(scope="session", autouse=True)
+def delete_output_dir(request) -> None:
+    """Empty the folder of traces at the start, not in the middle of a run.
+
+    The retry of a last test that failed in its teardown finds the session fixtures gone.
+    They are set up anew, and pytest-playwright's version deleted the traces of the whole
+    run, with ``-n`` also those of the other workers.
+    """
+    stash = request.config.stash
+    if not stash.get(_output_ready_key, False):
+        stash[_output_ready_key] = True
+        request.getfixturevalue("delete_output_dir")
+
+
 @pytest.fixture
 def output_path(output_path: str, request) -> str:
     """Give each retry its own trace / video folder.
@@ -2020,7 +2046,10 @@ def output_path(output_path: str, request) -> str:
     pytest-rerunfailures.
     """
     suffix = f"-retry{getattr(request.node, 'execution_count', 1) - 1}"
-    return output_path if suffix == "-retry0" or output_path.endswith(suffix) else output_path + suffix
+    if suffix != "-retry0" and not output_path.endswith(suffix):
+        output_path += suffix
+    request.node.stash[_output_path_key] = output_path
+    return output_path
 
 
 def _reset_chromium_session_files(profile: Path) -> None:
@@ -2476,11 +2505,26 @@ def pytest_assertion_pass(item: Item, lineno: int, orig: str, expl: str) -> None
     logger.info("ASSERT OK %s (line %d): %s  =>  %s", item.nodeid, lineno, orig, detail)
 
 
-# ``trylast``: the innermost wrapper, so Allure copies the text after it was cleaned.
-@pytest.hookimpl(hookwrapper=True, trylast=True)
+class _ReportGate:
+    """Takes secrets out of every report of pytest before anybody reads it."""
+
+    # The innermost wrapper, so Allure copies clean text.  Not a part of the hook below:
+    # that one has to come after pytest's own, which turns a failure into an xfail.
+    @pytest.hookimpl(hookwrapper=True, trylast=True)
+    def pytest_runtest_makereport(self, call: CallInfo) -> Generator[None, None, None]:
+        hide_in_exception(call.excinfo and call.excinfo.value)
+        outcome = yield
+        hide_in_report(outcome.get_result())
+
+    # The report of a subtest is made later.  First, because xdist sends it from here.
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_runtest_logreport(self, report) -> None:
+        hide_in_report(report)
+
+
+@pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item: Item, call: CallInfo) -> Generator[None, None, None]:
-    """Take secrets out of the report; attach screenshot + page HTML + console log to
-    Allure on failure.
+    """Attach screenshot + page HTML + console log to Allure on failure.
 
     Rerun-aware: pytest-rerunfailures (see IND: ``--reruns=1`` policy) retries
     flaky tests, and each retry that fails reaches this hook again with the
@@ -2489,10 +2533,8 @@ def pytest_runtest_makereport(item: Item, call: CallInfo) -> Generator[None, Non
     last attempt's — losing the (often more informative) initial diagnostic
     state.
     """
-    hide_in_exception(call.excinfo and call.excinfo.value)
     outcome = yield
     report = outcome.get_result()
-    hide_in_report(report)
 
     # report.when is exhaustively one of setup/call/teardown here, so the old
     # `report.when not in (...)` clause could never be True (and would suppress
@@ -2532,8 +2574,9 @@ def pytest_runtest_makereport(item: Item, call: CallInfo) -> Generator[None, Non
             attach_screenshot(pg, name=f"FAIL_{tag}")
             attach_page_source(pg, name=f"SOURCE_{tag}")
         attach_browser_logs(pg, name=f"CONSOLE_{tag}")
-    folder = item.funcargs.get("output_path")
-    if folder and item.config.getoption("--tracing") != "off":
+    folder = item.stash.get(_output_path_key, None)
+    # pytest-playwright keeps no trace of a test that failed only in its teardown.
+    if folder and report.when != "teardown" and item.config.getoption("--tracing") != "off":
         logger.info("The trace will be in %s", folder)  # written when the test ends
     logger.info(
         "Failure artifacts attached for %s (%s, attempt %d)",
@@ -2740,11 +2783,12 @@ def pytest_sessionfinish(session, exitstatus) -> None:
     finally:
         reset_settings()
 
+    # USAGE_ERROR, not TESTS_FAILED: nothing failed — the run was misconfigured
+    # (missing secret, incoherent selection).  Same code the SUT pre-flight
+    # uses, so CI reads 4 as "you started this wrong" and 1 as "the SUT broke".
+    code = pytest.ExitCode.USAGE_ERROR
+    reason = ""
     if _is_vacuous_run(session, exitstatus):
-        # USAGE_ERROR, not TESTS_FAILED: nothing failed — the run was misconfigured
-        # (missing secret, incoherent selection).  Same code the SUT pre-flight
-        # uses, so CI reads 4 as "you started this wrong" and 1 as "the SUT broke".
-        session.exitstatus = pytest.ExitCode.USAGE_ERROR
         # ``_skip_reasons`` names the ACTUAL gate(s) that fired this run —
         # every distinct ``pytest.skip("...")`` message seen, not a guess.
         # Falls back to the historical "usual cause" line only when nothing
@@ -2761,25 +2805,31 @@ def pytest_sessionfinish(session, exitstatus) -> None:
                 "Usual cause: TEST_PASSWORD is not set (or was renamed / scoped "
                 "away from a fork on CI); see RUNNING.md section 1.4."
             )
-        logger.error(
-            "%d test(s) were collected but NONE executed — every one was skipped. "
-            "Exiting %d (USAGE_ERROR) instead of 0, so this cannot pass for a green "
-            "build. %s",
-            session.testscollected,
-            int(pytest.ExitCode.USAGE_ERROR),
-            cause_line,
+        reason = (
+            f"{session.testscollected} test(s) were collected but NONE executed — every one was "
+            f"skipped. Exiting {code:d} (USAGE_ERROR) instead of 0, so this cannot pass for a green "
+            f"build. {cause_line}"
         )
     elif missing := _missing_passwords(session, exitstatus):
-        session.exitstatus = pytest.ExitCode.USAGE_ERROR
-        logger.error(
-            "Selected tests were SKIPPED because %s is not set. The rest passed, "
-            "but exiting %d (USAGE_ERROR) instead of 0, so this cannot pass for a "
+        reason = (
+            f"Selected tests were SKIPPED because {' and '.join(missing)} is not set. The rest "
+            f"passed, but exiting {code:d} (USAGE_ERROR) instead of 0, so this cannot pass for a "
             "complete green run. Export the password, or leave those tests out on "
             'purpose: -m "not admin", or -m "not e2e" for a run without a browser. '
-            "If they need no password: FW_REQUIRE_AUTHENTICATION_DATA=false.",
-            " and ".join(missing),
-            int(pytest.ExitCode.USAGE_ERROR),
+            "If they need no password: FW_REQUIRE_AUTHENTICATION_DATA=false."
         )
+    if reason:
+        session.exitstatus = code
+        session.config.stash[_exit_reason_key] = reason
+        logger.error(reason)
+
+
+def pytest_terminal_summary(terminalreporter, config) -> None:
+    """Say why a green run ended with exit code 4 when no live log shows it."""
+    reason = config.stash.get(_exit_reason_key, None)
+    live_log = config.pluginmanager.has_plugin("logging-plugin") and config.getini("log_cli")
+    if reason and not live_log:
+        terminalreporter.write_line(reason, red=True)
 
 
 def pytest_unconfigure(config) -> None:

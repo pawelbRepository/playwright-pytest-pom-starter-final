@@ -19,6 +19,7 @@ from workflows.checkout_workflow import CheckoutWorkflow
 
 # Both seeds create exactly one order, John's.
 SEEDED_ORDER_CONFIRMATION = "/order/1/confirmation"
+SEEDED_ORDER_NUMBER = f"{CheckoutMessages.ORDER_NUMBER_PREFIX}00001"
 
 
 @allure.epic("ShopMock")
@@ -101,6 +102,7 @@ class TestCustomerAccount:
             assert all(
                 n.startswith(CheckoutMessages.ORDER_NUMBER_PREFIX) for n in numbers
             )
+            assert SEEDED_ORDER_NUMBER in numbers
 
     @allure.story("A customer who ordered nothing sees an empty order history")
     @allure.severity(allure.severity_level.CRITICAL)
